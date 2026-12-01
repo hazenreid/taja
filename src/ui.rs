@@ -22,21 +22,71 @@ pub fn draw(f: &mut Frame, app: &App) {
         Lang::En => 5,
         Lang::Ko => 6,
     };
+    let h = Heights::fit(f.area().height, practice_height);
     let [header, practice, keyboard, progress, footer] = Split::vertical([
-        Constraint::Length(1),
-        Constraint::Length(practice_height),
-        Constraint::Length(5),
-        Constraint::Min(4),
-        Constraint::Length(1),
+        Constraint::Length(h.header),
+        Constraint::Length(h.practice),
+        Constraint::Length(h.keyboard),
+        Constraint::Length(h.progress),
+        Constraint::Length(h.footer),
     ])
     .areas(f.area());
 
-    draw_header(f, app, header);
-    draw_practice(f, app, practice);
-    draw_keyboard(f, app, keyboard);
-    draw_progress(f, app, progress);
+    // 높이가 0인 칸은 그리지 않음.
+    for (area, draw) in [
+        (header, draw_header as fn(&mut Frame, &App, Rect)),
+        (practice, draw_practice),
+        (keyboard, draw_keyboard),
+        (progress, draw_progress),
+        (footer, draw_status),
+    ] {
+        if area.height > 0 {
+            draw(f, app, area);
+        }
+    }
+}
 
-    draw_status(f, app, footer);
+/// 화면 키보드 칸 높이 (테두리 2 + 키 3줄). 다 안 들어가면 아예 뺌.
+const KEYBOARD_HEIGHT: u16 = 5;
+/// 진행 칸이 이만큼은 있어야 키보드를 보여 줌 (테두리 2 + 2줄).
+const PROGRESS_MIN: u16 = 4;
+
+/// 칸마다의 높이. 화면이 낮으면 연습 칸 → 위아래 상태 줄 → 진행 칸 → 키보드 순으로 자리를 줍니다.
+#[derive(Debug, PartialEq, Eq)]
+struct Heights {
+    header: u16,
+    practice: u16,
+    keyboard: u16,
+    progress: u16,
+    footer: u16,
+}
+
+impl Heights {
+    fn fit(total: u16, practice_height: u16) -> Self {
+        let mut left = total;
+        fn take(left: &mut u16, want: u16) -> u16 {
+            let got = want.min(*left);
+            *left -= got;
+            got
+        }
+        let practice = take(&mut left, practice_height);
+        let footer = take(&mut left, 1);
+        let header = take(&mut left, 1);
+        // 진행 칸이 최소 높이를 갖고도 남으면 키보드, 나머지는 모두 진행 칸.
+        let keyboard = if left >= PROGRESS_MIN + KEYBOARD_HEIGHT {
+            take(&mut left, KEYBOARD_HEIGHT)
+        } else {
+            0
+        };
+        let progress = left;
+        Heights {
+            header,
+            practice,
+            keyboard,
+            progress,
+            footer,
+        }
+    }
 }
 
 /// 맨 아래 상태 줄: 단축키, 알림(새 키, 시작 키 등), 저장 오류.
@@ -434,6 +484,35 @@ mod tests {
             let status = lines.last().unwrap();
             assert!(status.contains("Esc quit"), "{status}");
             assert!(status.contains("New key unlocked: 'x'"), "{status}");
+        }
+    }
+
+    #[test]
+    fn short_screens_keep_practice_then_progress_then_keyboard() {
+        let h = |total| {
+            let x = Heights::fit(total, 5);
+            [x.header, x.practice, x.keyboard, x.progress, x.footer]
+        };
+        assert_eq!(h(3), [0, 3, 0, 0, 0]);
+        assert_eq!(h(6), [0, 5, 0, 0, 1]);
+        assert_eq!(h(11), [1, 5, 0, 4, 1]);
+        assert_eq!(h(15), [1, 5, 0, 8, 1]);
+        assert_eq!(h(16), [1, 5, 5, 4, 1]);
+        assert_eq!(h(30), [1, 5, 5, 18, 1]);
+    }
+
+    #[test]
+    fn short_screen_shows_practice_line_first() {
+        let app = app_with(26, 20);
+        let lines = screen(&app, 80, 12);
+        assert!(lines.iter().any(|l| l.contains("Practice")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("Per-key progress")), "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("Keyboard")), "{lines:#?}");
+        let lines = screen(&app, 80, 6);
+        assert!(lines.iter().any(|l| l.contains("Practice")), "{lines:#?}");
+        // 어떤 높이에서도 그리다가 멈추지 않음.
+        for h in 1..=20 {
+            screen(&app, 80, h);
         }
     }
 
