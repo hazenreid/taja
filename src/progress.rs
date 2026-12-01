@@ -198,10 +198,13 @@ pub struct Profile {
     /// 약한 연결: 바로 앞 키 → 이 키를 칠 때 틀린 기록. 공백은 단어 경계.
     #[serde(default)]
     pub weak_pairs: Vec<WeakPair>,
-    /// 모든 키를 열고 모든 키가 목표를 넘은 적이 있는지. 한 번 true가 되면 계속 유지되고,
-    /// 그때부터 화면 키보드를 숨깁니다 (`--reset`으로 새로 시작하면 다시 false).
+    /// 시작 키 개수 (`order`의 앞부분). 모든 키를 통과해서 처음부터 다시 할 때 씁니다.
+    /// 예전 진도 파일에는 없어서 0이면 불러올 때 다시 계산합니다.
     #[serde(default)]
-    pub completed: bool,
+    pub start_len: usize,
+    /// 모든 키를 열고 모두 통과할 때마다 목표 속도를 올린 양 (WPM, `--target-wpm`에 더함).
+    #[serde(default)]
+    pub wpm_raise: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,7 +224,8 @@ impl Profile {
             history: Vec::new(),
             missed: Vec::new(),
             weak_pairs: Vec::new(),
-            completed: false,
+            start_len: plan.start_len,
+            wpm_raise: 0.0,
         }
     }
 
@@ -230,6 +234,7 @@ impl Profile {
         self.layout_rows == layout.rows_as_strings()
             && self.stats.len() == self.order.len()
             && self.unlocked <= self.order.len()
+            && self.start_len <= self.order.len()
             && self
                 .order
                 .iter()
@@ -309,6 +314,12 @@ impl Profile {
         } else {
             None
         }
+    }
+
+    /// 목표 속도를 `step`만큼 올리고 시작 키부터 다시 엽니다. 키별 기록, 틀린 단어, 약한 연결은 그대로.
+    pub fn raise_and_restart(&mut self, step: f64) {
+        self.wpm_raise += step;
+        self.unlocked = self.start_len.max(1).min(self.order.len());
     }
 
     /// 키 하나를 맞게 쳤을 때 (`prev` → `ch`). 이 자리에서 틀렸었으면 그 연결의 점수를 올리고,
@@ -560,13 +571,14 @@ mod tests {
     #[test]
     fn old_profiles_without_missed_still_load() {
         let mut json: serde_json::Value = serde_json::to_value(profile()).unwrap();
-        for field in ["missed", "weak_pairs", "completed"] {
+        for field in ["missed", "weak_pairs", "start_len", "wpm_raise"] {
             json.as_object_mut().unwrap().remove(field);
         }
         let p: Profile = serde_json::from_value(json).unwrap();
         assert!(p.missed.is_empty());
         assert!(p.weak_pairs.is_empty());
-        assert!(!p.completed);
+        assert_eq!(p.start_len, 0);
+        assert_eq!(p.wpm_raise, 0.0);
     }
 
     #[test]

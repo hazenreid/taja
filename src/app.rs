@@ -19,6 +19,10 @@ use crate::words::{Lang, WordList};
 
 pub const MIN_LINE: usize = 20;
 pub const MAX_LINE: usize = 56;
+/// 모든 키를 열고 모두 통과하면 목표 속도를 이만큼 올리고 처음부터 다시 (한글은 ×5 = 25 KPM).
+pub const WPM_STEP: f64 = 5.0;
+/// 올린 목표 속도의 상한 (`--target-wpm`의 상한과 같음).
+pub const MAX_TARGET_WPM: f64 = 300.0;
 
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
@@ -27,6 +31,7 @@ pub struct App {
     pub layout: Layout,
     pub words: WordList,
     pub profile: Profile,
+    /// 지금 목표: `--target-wpm`에 진도 파일의 `wpm_raise`를 더한 값.
     pub targets: Targets,
     pub target: Target,
     pub lesson: Lesson,
@@ -51,8 +56,11 @@ impl App {
         let mut app = App {
             layout,
             words,
+            targets: Targets {
+                wpm: (targets.wpm + profile.wpm_raise).min(MAX_TARGET_WPM),
+                ..targets
+            },
             profile,
-            targets,
             target: Target::default(),
             lesson: Lesson::new(""),
             message,
@@ -98,16 +106,28 @@ impl App {
     fn start(&mut self, target: Target) {
         self.lesson = Lesson::new(&target.keys.iter().collect::<String>());
         self.target = target;
-        // 모든 키를 열고 모두 통과했으면 완료로 표시 (한 번 완료되면 계속). 줄 중간에 화면이
-        // 바뀌지 않게 줄을 시작할 때만 확인합니다.
-        if !self.profile.completed && self.all_passed() {
-            self.profile.completed = true;
-        }
     }
 
-    /// 화면 키보드를 숨길지: 모든 키를 열고 모두 통과한 적이 있으면 계속 숨깁니다.
-    pub fn hide_keyboard(&self) -> bool {
-        self.profile.completed
+    /// 모든 키를 열고 모두 통과했으면 목표 속도를 올리고 시작 키부터 다시 엽니다.
+    /// 줄을 다 쳤을 때만 확인합니다. 올렸으면 알림 메시지를 돌려줍니다.
+    fn raise_if_all_passed(&mut self) -> Option<String> {
+        if !self.all_passed() || self.targets.wpm >= MAX_TARGET_WPM {
+            return None;
+        }
+        let step = WPM_STEP.min(MAX_TARGET_WPM - self.targets.wpm);
+        self.profile.raise_and_restart(step);
+        self.targets.wpm += step;
+        let keys: Vec<String> = self
+            .profile
+            .unlocked_keys()
+            .iter()
+            .map(|&k| self.label(k))
+            .collect();
+        Some(format!(
+            "All keys passed! Target raised to {}, starting over: {}",
+            self.speed(self.targets.wpm),
+            keys.join(" ")
+        ))
     }
 
     /// 모든 키를 열었고, 모든 키가 목표 속도·정확도를 넘었는지.
@@ -186,6 +206,9 @@ impl App {
             .profile
             .try_unlock(self.targets)
             .map(|k| format!("New key unlocked: {}", self.describe_key(k)));
+        if let Some(m) = self.raise_if_all_passed() {
+            self.message = Some(m);
+        }
         // 방금 틀린 단어와 새 집중 키가 바로 반영되도록 다음 줄은 지금 만듭니다.
         self.regenerate();
         self.save();
@@ -364,6 +387,8 @@ mod tests {
                 accuracy: 0.90,
             };
             let start = app.profile.unlocked;
+            // 모든 키를 열면 목표가 오르고 처음부터 다시 하므로, 가장 많이 열린 개수를 봅니다.
+            let mut most = start;
             let mut now = Instant::now();
             for _ in 0..150 {
                 let keys = app.target.keys.clone();
@@ -371,23 +396,22 @@ mod tests {
                     let word_start = i == 0 || keys[i - 1] == ' ';
                     now += Duration::from_millis(if word_start { start_ms } else { 300 });
                     app.type_char(c, now);
+                    most = most.max(app.profile.unlocked);
                 }
             }
             assert!(
-                app.profile.unlocked >= start + 3,
-                "{lang}, word starts {start_ms}ms: {} -> {} keys",
-                start,
-                app.profile.unlocked
+                most >= start + 3,
+                "{lang}, word starts {start_ms}ms: {start} -> {most} keys",
             );
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 
     #[test]
-    fn keyboard_stays_hidden_once_every_key_is_open_and_passed() {
-        let (mut app, dir) = app_for(WordList::english(), "hide-keyboard");
+    fn passing_every_key_raises_the_target_and_starts_over() {
+        let (mut app, dir) = app_for(WordList::english(), "raise");
         let fast = crate::progress::Sample {
-            ms: Some(200),
+            ms: Some(100),
             clean: true,
             word_start: false,
         };
@@ -398,34 +422,48 @@ mod tests {
                 }
             }
         };
-        // 열린 키가 모두 통과해도 아직 잠긴 키가 있으면 보임.
-        pass_all(&mut app);
-        app.regenerate();
-        assert!(!app.hide_keyboard());
-        // 모든 키를 열고 모두 통과하면, 다음 줄부터 숨김.
+        let type_line = |app: &mut App| {
+            let mut now = Instant::now();
+            for c in app.target.keys.clone() {
+                now += Duration::from_millis(100);
+                app.type_char(c, now);
+            }
+        };
+        let start_len = app.profile.start_len;
+        assert!(start_len > 0);
+        // 모든 키를 열고 모두 통과한 상태에서 한 줄을 다 치면, 목표가 오르고 시작 키부터 다시.
         app.profile.unlocked = app.profile.order.len();
         pass_all(&mut app);
-        assert!(!app.hide_keyboard(), "줄 중간에는 바뀌지 않음");
-        app.regenerate();
-        assert!(app.hide_keyboard());
-        // 그 뒤로 어떤 키가 다시 목표 아래로 내려가도 계속 숨김.
-        let k = app.profile.order[0];
-        for _ in 0..30 {
-            app.profile.record(
-                k,
-                crate::progress::Sample {
-                    ms: Some(1500),
-                    clean: true,
-                    word_start: false,
-                },
-            );
-        }
-        app.regenerate();
-        assert!(app.hide_keyboard());
-        // 진도 파일에 저장돼서 다시 실행해도 숨김.
-        app.save();
+        type_line(&mut app);
+        assert_eq!(app.targets.wpm, 25.0 + WPM_STEP);
+        assert_eq!(app.profile.unlocked, start_len);
+        assert!(
+            app.message
+                .as_deref()
+                .unwrap()
+                .contains("Target raised to 30 WPM")
+        );
+        // 진도 파일에 저장돼서 다시 실행해도 올린 목표로.
         let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
-        assert!(loaded.completed);
+        assert_eq!(loaded.wpm_raise, WPM_STEP);
+        let again = App::new(
+            Layout::qwerty(),
+            WordList::english(),
+            loaded,
+            Targets {
+                wpm: 25.0,
+                accuracy: 0.95,
+            },
+            app.save_path.clone(),
+            None,
+        );
+        assert_eq!(again.targets.wpm, 25.0 + WPM_STEP);
+        // 아직 잠긴 키가 있으면 올리지 않음.
+        pass_all(&mut app);
+        let unlocked = app.profile.unlocked;
+        type_line(&mut app);
+        assert_eq!(app.targets.wpm, 25.0 + WPM_STEP);
+        assert!(app.profile.unlocked >= unlocked);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -159,7 +159,13 @@ fn run_app(args: Args) -> Result<(), String> {
     };
 
     let (profile, message) = match (args.reset, load_profile(&save_path)) {
-        (false, Ok(Some(p))) if p.is_valid_for(&layout) => (p, None),
+        (false, Ok(Some(mut p))) if p.is_valid_for(&layout) => {
+            // 예전 진도 파일에는 시작 키 개수가 없어서 다시 계산합니다.
+            if p.start_len == 0 {
+                p.start_len = new_plan()?.0.start_len.min(p.order.len());
+            }
+            (p, None)
+        }
         (false, Ok(Some(_))) => (
             Profile::new(&layout, &new_plan()?.0),
             Some("Layout changed, starting progress over".to_string()),
