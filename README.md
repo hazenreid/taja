@@ -28,15 +28,14 @@ cargo run --release -- --help           # 옵션 보기
 
 화면 글자, 알림, 오류 메시지, `--help`는 영어로 표시됩니다.
 
-**화면 키보드는 평소에 글자를 가립니다.** 줄 중간에서 1.5초 넘게 다음 키를 못 치거나 틀린 키를 누르면
-칠 키 하나만 보여 줍니다(힌트, 커서는 빨간색). 힌트가 뜬 뒤에 친 키는 틀린 것으로 셉니다.
+**화면 키보드는 칠 키를 바로 강조하지 않습니다.** 줄 중간에서 1.5초 넘게 다음 키를 못 치거나 틀린 키를 누르면
+칠 키를 하늘색으로 강조합니다(힌트, 커서는 빨간색). 힌트가 뜬 뒤에 친 키는 틀린 것으로 셉니다.
 
 - 줄 첫 키는 시간을 재지 않음. 쉬려면 줄을 시작하기 전에 쉬면 됨 (첫 키를 모르면 아무 키나 누르면 힌트가 뜸)
 - 띄어쓰기에는 힌트가 없음
-- 보고 찾는 대신 떠올리게 하려는 것: 키 위치를 가려서 애써 떠올리게 한 쪽이 배열을 더 잘 외웠고
-  ([Cockburn 외 2007](https://www.csse.canterbury.ac.nz/andrew.cockburn/papers/paper192-cockburn.pdf)),
-  보고 치는 쪽이 당장 빨라서 배운 뒤에도 다시 보고 치게 되기 쉬움
-  ([Yechiam 외 2003](https://yeldad.net.technion.ac.il/files/2016/12/type.pdf))
+- 강조된 색을 보고 찾는 대신 먼저 떠올려 보게 하려는 것 (배경 연구:
+  [Cockburn 외 2007](https://www.csse.canterbury.ac.nz/andrew.cockburn/papers/paper192-cockburn.pdf),
+  [Yechiam 외 2003](https://yeldad.net.technion.ac.il/files/2016/12/type.pdf))
 
 터미널 높이가 모자라면 연습 칸 → 위아래 상태 줄 → 진행 칸 → 화면 키보드 순으로 자리를 줍니다
 (키보드는 진행 칸이 4줄 이상 남을 때만 보임).
