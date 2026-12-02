@@ -8,9 +8,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 
-use crate::app::App;
+use crate::app::{App, HINT_DELAY};
 use crate::layout::COLS;
-use crate::progress::WordStarts;
 use crate::words::{Lang, char_width, display_width};
 
 const BAR: usize = 8;
@@ -219,10 +218,8 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
-    let next = app.lesson.current();
-    let focus = app.focus();
-    let ws = app.profile.word_starts();
-
+    // 평소에는 글자를 가리고(보고 찾는 대신 떠올리도록), 틀렸거나 머뭇거리면 칠 키만 보여 줍니다.
+    let hint = app.hint();
     let mut lines: Vec<Line> = Vec::new();
     for (r, row) in app.layout.keys.iter().enumerate() {
         // 격자(오소리니어) 배열: 줄마다 들여쓰지 않아서 키가 세로로 맞춰집니다.
@@ -231,53 +228,51 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
             if c == COLS / 2 {
                 spans.push(Span::raw("  "));
             }
-            match app.layout.key_at(r, c) {
-                Some(ch) => {
-                    let label = app.label(ch);
-                    // 칸 폭을 3으로 맞춤 (한글 자모는 2칸).
-                    let cell = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
-                        format!(" {label}")
-                    } else {
-                        format!(" {label} ")
-                    };
-                    spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
-                }
-                None => spans.push(Span::styled(" · ", Style::new().fg(Color::DarkGray))),
-            }
+            spans.push(match app.layout.key_at(r, c) {
+                Some(ch) => key_cell(app, ch, hint),
+                None => Span::raw("   "),
+            });
             spans.push(Span::raw(" "));
         }
         lines.push(Line::from(spans));
     }
 
-    let block = Block::new().borders(Borders::ALL).title(" Keyboard ");
+    let title = format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64());
+    let block = Block::new().borders(Borders::ALL).title(title);
     f.render_widget(
         Paragraph::new(lines).alignment(Alignment::Center).block(block),
         area,
     );
 }
 
-fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: WordStarts) -> Style {
-    if Some(ch) == next {
-        return Style::new()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
+/// 키 한 칸 (폭 3). 힌트로 보여 줄 키만 글자를 쓰고, 나머지는 가립니다 (열린 키는 조금 밝게).
+fn key_cell(app: &App, ch: char, hint: Option<char>) -> Span<'static> {
+    let shown = |bg: Color| {
+        let label = app.label(ch);
+        // 칸 폭을 3으로 맞춤 (한글 자모는 2칸).
+        let cell = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
+            format!(" {label}")
+        } else {
+            format!(" {label} ")
+        };
+        Span::styled(
+            cell,
+            Style::new().fg(Color::Black).bg(bg).add_modifier(Modifier::BOLD),
+        )
+    };
+    match hint {
+        Some(h) if h == ch => shown(Color::Cyan),
+        // Shift 글자(예: ㅆ = Shift + t)를 칠 차례면 그 키를 다른 색으로.
+        Some(h) if h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch => shown(Color::Magenta),
+        _ => {
+            let color = if app.profile.is_unlocked(ch) {
+                Color::Gray
+            } else {
+                Color::DarkGray
+            };
+            Span::styled(" · ", Style::new().fg(color))
+        }
     }
-    // Shift 글자(예: ㅆ = Shift + t)를 칠 차례면 다른 색으로.
-    if next.is_some_and(|n| n.is_ascii_uppercase() && n.to_ascii_lowercase() == ch) {
-        return Style::new()
-            .fg(Color::Black)
-            .bg(Color::Magenta)
-            .add_modifier(Modifier::BOLD);
-    }
-    if !app.profile.is_unlocked(ch) {
-        return Style::new().fg(Color::DarkGray);
-    }
-    if Some(ch) == focus {
-        return Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    }
-    let mastered = app.profile.stats(ch).is_some_and(|s| s.mastered(app.targets, ws));
-    Style::new().fg(if mastered { Color::Green } else { Color::White })
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
@@ -514,6 +509,35 @@ mod tests {
         for h in 1..=20 {
             screen(&app, 80, h);
         }
+    }
+
+    #[test]
+    fn keyboard_hides_letters_until_a_hint() {
+        let mut app = app_with(26, 20);
+        app.regenerate();
+        // 화면 키보드의 키 세 줄(제목 바로 아래)에 보이는 글자.
+        let letters = |app: &App| -> Vec<char> {
+            let lines = screen(app, 100, 30);
+            let top = lines
+                .iter()
+                .position(|l| l.contains("Keyboard"))
+                .expect("keyboard");
+            lines[top + 1..=top + 3]
+                .iter()
+                .flat_map(|l| l.chars())
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect()
+        };
+        assert_eq!(letters(&app), Vec::<char>::new());
+        // 줄 중간에서 머뭇거리면 칠 키만 보임.
+        let keys = app.target.keys.clone();
+        let t0 = Instant::now();
+        app.type_char(keys[0], t0);
+        app.tick(t0 + HINT_DELAY);
+        assert_eq!(letters(&app), vec![keys[1]]);
+        // 맞게 치면 다시 가림.
+        app.type_char(keys[1], t0 + HINT_DELAY);
+        assert_eq!(letters(&app), Vec::<char>::new());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! 앱 상태: 지금 줄, 다음 줄, 진도, 알림 메시지.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -23,6 +23,9 @@ pub const MAX_LINE: usize = 56;
 pub const WPM_STEP: f64 = 5.0;
 /// 올린 목표 속도의 상한 (`--target-wpm`의 상한과 같음).
 pub const MAX_TARGET_WPM: f64 = 300.0;
+/// 줄 중간에서 이만큼 다음 키를 못 치면 화면 키보드에 칠 키를 보여 주고, 그 키는 틀린 것으로 셉니다.
+/// 화면 키보드는 평소에 글자를 가려서, 보고 찾는 대신 떠올리도록 합니다.
+pub const HINT_DELAY: Duration = Duration::from_millis(1500);
 
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
@@ -139,6 +142,23 @@ impl App {
                     .stats(k)
                     .is_some_and(|s| s.mastered(self.targets, ws))
             })
+    }
+
+    /// 머뭇거린 지 HINT_DELAY가 지났으면 힌트를 띄웁니다. 화면을 그리기 직전에 부릅니다.
+    pub fn tick(&mut self, now: Instant) {
+        self.lesson.mark_stuck(now, HINT_DELAY);
+    }
+
+    /// 다음 힌트까지 남은 시간 (그때 바로 다시 그리도록).
+    pub fn until_hint(&self, now: Instant) -> Option<Duration> {
+        self.lesson
+            .hint_deadline(HINT_DELAY)
+            .map(|t| t.saturating_duration_since(now))
+    }
+
+    /// 화면 키보드에 보여 줄 칠 키. 틀린 키를 눌렀거나 머뭇거렸을 때만 있습니다.
+    pub fn hint(&self) -> Option<char> {
+        self.lesson.is_blocked().then(|| self.lesson.current()).flatten()
     }
 
     /// 줄을 새로 만듭니다.
@@ -464,6 +484,35 @@ mod tests {
         type_line(&mut app);
         assert_eq!(app.targets.wpm, 25.0 + WPM_STEP);
         assert!(app.profile.unlocked >= unlocked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hesitating_shows_the_key_and_counts_as_a_miss() {
+        let (mut app, dir) = app_for(WordList::english(), "hint");
+        let keys = app.target.keys.clone();
+        let t0 = Instant::now();
+        // 줄 첫 키 전에는 쉬어도 힌트 없음.
+        app.tick(t0 + Duration::from_secs(10));
+        assert_eq!(app.hint(), None);
+        app.type_char(keys[0], t0);
+        assert_eq!(app.until_hint(t0), Some(HINT_DELAY));
+        app.tick(t0 + HINT_DELAY - Duration::from_millis(1));
+        assert_eq!(app.hint(), None);
+        app.tick(t0 + HINT_DELAY);
+        assert_eq!(app.hint(), Some(keys[1]));
+        assert_eq!(app.until_hint(t0 + HINT_DELAY), None);
+        // 힌트를 보고 친 키는 한 번에 맞힌 것으로 치지 않음.
+        app.type_char(keys[1], t0 + Duration::from_secs(2));
+        assert_eq!(app.hint(), None);
+        assert!(app.lesson.had_error[1]);
+        let acc = app.profile.stats(keys[1]).and_then(|s| s.accuracy());
+        assert!(acc.is_some_and(|a| a < 1.0), "{acc:?}");
+        // 틀린 키를 눌러도 바로 힌트.
+        if keys[2] != ' ' {
+            app.type_char('Q', t0 + Duration::from_secs(2));
+            assert_eq!(app.hint(), Some(keys[2]));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

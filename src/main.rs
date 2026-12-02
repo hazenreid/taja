@@ -11,7 +11,7 @@ mod words;
 
 use std::io;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use ratatui::DefaultTerminal;
@@ -214,10 +214,14 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     let size = terminal.size()?;
     app.set_width(size.width);
     app.regenerate();
+    const REDRAW: Duration = Duration::from_millis(250);
     while !app.quit {
+        let now = Instant::now();
+        app.tick(now);
         terminal.draw(|f| ui::draw(f, app))?;
-        // 실시간 WPM이 갱신되도록 입력이 없어도 주기적으로 다시 그립니다.
-        if !event::poll(Duration::from_millis(250))? {
+        // 실시간 WPM이 갱신되도록 입력이 없어도 주기적으로 다시 그리고, 힌트 시각에는 바로 깨어남.
+        let wait = app.until_hint(now).map_or(REDRAW, |d| d.min(REDRAW));
+        if !event::poll(wait)? {
             continue;
         }
         match event::read()? {

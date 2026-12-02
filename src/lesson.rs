@@ -58,6 +58,28 @@ impl Lesson {
         !self.is_done() && self.had_error[self.pos]
     }
 
+    /// 머뭇거림 힌트를 띄울 시각: 바로 앞 키를 맞게 친 뒤 `delay`가 지났을 때.
+    /// 줄 첫 키(줄 사이에 쉬는 시간), 띄어쓰기, 이미 틀린 자리에는 없습니다.
+    pub fn hint_deadline(&self, delay: Duration) -> Option<Instant> {
+        let target = self.current()?;
+        if target == ' ' || self.had_error[self.pos] {
+            return None;
+        }
+        self.last_hit.map(|t| t + delay)
+    }
+
+    /// 힌트 시각이 지났으면 지금 자리를 틀린 것으로 표시합니다 (틀린 키를 누른 것과 같음:
+    /// 커서가 빨개지고 칠 키가 화면 키보드에 보이며, 한 번에 맞힌 것으로 치지 않음).
+    pub fn mark_stuck(&mut self, now: Instant, delay: Duration) -> bool {
+        match self.hint_deadline(delay) {
+            Some(t) if now >= t => {
+                self.had_error[self.pos] = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_char(&mut self, c: char, now: Instant) -> Outcome {
         let Some(target) = self.current() else {
             return Outcome::Ignored;
@@ -178,6 +200,33 @@ mod tests {
             })
             .collect();
         assert_eq!(starts, [true, false, false, true, false]);
+    }
+
+    #[test]
+    fn hesitating_mid_line_marks_the_key_as_missed() {
+        let t0 = Instant::now();
+        let delay = Duration::from_millis(1500);
+        let mut l = Lesson::new("ab c");
+        // 줄 첫 키는 시간을 재지 않음 (줄 사이에 쉬어도 됨).
+        assert_eq!(l.hint_deadline(delay), None);
+        assert!(!l.mark_stuck(t0 + Duration::from_secs(10), delay));
+        l.type_char('a', t0);
+        assert_eq!(l.hint_deadline(delay), Some(t0 + delay));
+        assert!(!l.mark_stuck(t0 + Duration::from_millis(1400), delay));
+        assert!(!l.is_blocked());
+        assert!(l.mark_stuck(t0 + delay, delay));
+        assert!(l.is_blocked());
+        // 이미 틀린 자리라 더 표시할 것 없음.
+        assert_eq!(l.hint_deadline(delay), None);
+        let Outcome::Correct { sample, .. } = l.type_char('b', t0 + Duration::from_secs(2)) else {
+            panic!()
+        };
+        assert!(!sample.clean);
+        // 띄어쓰기에서는 힌트 없음.
+        assert_eq!(l.hint_deadline(delay), None);
+        assert!(!l.mark_stuck(t0 + Duration::from_secs(10), delay));
+        l.type_char(' ', t0 + Duration::from_secs(10));
+        assert_eq!(l.hint_deadline(delay), Some(t0 + Duration::from_secs(10) + delay));
     }
 
     #[test]
