@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::Layout;
 use crate::layout::plan::Plan;
-use crate::words::line::Item;
 
 /// 키마다 최근 몇 번의 입력으로 평가할지.
 pub const WINDOW: usize = 30;
@@ -14,8 +13,6 @@ pub const WINDOW: usize = 30;
 pub const MIN_SAMPLES: usize = 20;
 /// 단어 첫 키가 평소 단어 첫 키 시간(중간값)의 이 배수보다 오래 걸렸으면 쉬었다 친 것으로 봅니다.
 const REST_FACTOR: f64 = 2.0;
-/// 틀린 단어는 이만큼만 보관 (넘치면 오래된 것부터 버림).
-pub const MAX_MISSED: usize = 100;
 /// 약한 연결(앞 키 → 키)은 이만큼만 보관 (넘치면 점수가 가장 낮은 것부터 버림).
 pub const MAX_WEAK_PAIRS: usize = 50;
 /// 틀릴 때 더하는 점수와 최대 점수.
@@ -192,9 +189,6 @@ pub struct Profile {
     /// `order`와 같은 순서.
     pub stats: Vec<KeyStats>,
     pub history: Vec<LineRecord>,
-    /// 전에 틀린 진짜 단어 (오래된 것이 앞). 예전 진도 파일에는 없으므로 기본값은 빈 목록.
-    #[serde(default)]
-    pub missed: Vec<Item>,
     /// 약한 연결: 바로 앞 키 → 이 키를 칠 때 틀린 기록. 공백은 단어 경계.
     #[serde(default)]
     pub weak_pairs: Vec<WeakPair>,
@@ -222,7 +216,6 @@ impl Profile {
             unlocked: plan.start_len,
             stats: vec![KeyStats::default(); plan.order.len()],
             history: Vec::new(),
-            missed: Vec::new(),
             weak_pairs: Vec::new(),
             start_len: plan.start_len,
             wpm_raise: 0.0,
@@ -316,7 +309,7 @@ impl Profile {
         }
     }
 
-    /// 목표 속도를 `step`만큼 올리고 시작 키부터 다시 엽니다. 키별 기록, 틀린 단어, 약한 연결은 그대로.
+    /// 목표 속도를 `step`만큼 올리고 시작 키부터 다시 엽니다. 키별 기록과 약한 연결은 그대로.
     pub fn raise_and_restart(&mut self, step: f64) {
         self.wpm_raise += step;
         self.unlocked = self.start_len.max(1).min(self.order.len());
@@ -350,18 +343,6 @@ impl Profile {
                         .unwrap();
                     self.weak_pairs.remove(lowest);
                 }
-            }
-        }
-    }
-
-    /// 단어 하나를 다 쳤을 때. 틀렸으면 목록에 넣고(진짜 단어만), 한 번에 맞혔으면 목록에서 뺍니다.
-    pub fn record_word(&mut self, item: &Item, had_error: bool) {
-        if !had_error {
-            self.missed.retain(|m| m.text != item.text);
-        } else if item.real && !self.missed.iter().any(|m| m.text == item.text) {
-            self.missed.push(item.clone());
-            if self.missed.len() > MAX_MISSED {
-                self.missed.remove(0);
             }
         }
     }
@@ -547,35 +528,18 @@ mod tests {
     }
 
     #[test]
-    fn remembers_missed_real_words() {
-        let mut p = profile();
-        let word = |w: &str, real: bool| Item {
-            text: w.into(),
-            keys: w.into(),
-            real,
-        };
-        p.record_word(&word("sad", true), true);
-        p.record_word(&word("sad", true), true); // 중복 없음
-        p.record_word(&word("fjdk", false), true); // 가짜 단어는 안 넣음
-        p.record_word(&word("lad", true), false); // 맞힌 단어는 안 넣음
-        assert_eq!(p.missed, [word("sad", true)]);
-        p.record_word(&word("sad", true), false); // 맞히면 빠짐
-        assert!(p.missed.is_empty());
-        for i in 0..MAX_MISSED + 5 {
-            p.record_word(&word(&format!("w{i}"), true), true);
-        }
-        assert_eq!(p.missed.len(), MAX_MISSED);
-        assert_eq!(p.missed[0].text, "w5");
-    }
-
-    #[test]
-    fn old_profiles_without_missed_still_load() {
+    fn old_profiles_still_load() {
         let mut json: serde_json::Value = serde_json::to_value(profile()).unwrap();
-        for field in ["missed", "weak_pairs", "start_len", "wpm_raise"] {
-            json.as_object_mut().unwrap().remove(field);
+        let obj = json.as_object_mut().unwrap();
+        for field in ["weak_pairs", "start_len", "wpm_raise"] {
+            obj.remove(field);
         }
+        // 예전에 저장하던 틀린 단어 목록은 읽을 때 무시합니다.
+        obj.insert(
+            "missed".into(),
+            serde_json::json!([{"text": "sad", "keys": "sad", "real": true}]),
+        );
         let p: Profile = serde_json::from_value(json).unwrap();
-        assert!(p.missed.is_empty());
         assert!(p.weak_pairs.is_empty());
         assert_eq!(p.start_len, 0);
         assert_eq!(p.wpm_raise, 0.0);

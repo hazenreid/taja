@@ -9,14 +9,13 @@ use serde::{Deserialize, Serialize};
 use super::generator::pick_weighted;
 use super::{Lang, WordList, display_width, key_bit, korean, mask_of};
 
-/// 틀렸던 단어를 다시 넣을 확률 (단어 자리마다).
-const REVIEW_RATE: f64 = 0.35;
 /// 집중 키가 든 진짜 단어가 이만큼 있으면 진짜 단어만 씁니다.
 const ENOUGH_REAL_WORDS: usize = 15;
 /// 한 줄에 같은 단어는 이만큼까지만 (진짜 단어가 적을 때 같은 단어만 반복되지 않게).
 const MAX_REPEAT: usize = 2;
-/// 약한 연결 점수 1점당 단어 가중치를 이만큼 키움 (점수 1이면 1 + 2 = 3배).
-const WEAK_BOOST: f64 = 2.0;
+/// 약한 연결 점수 1점당 단어 가중치를 이만큼 키움 (점수 1이면 1 + 4 = 5배).
+/// 틀린 단어를 그대로 다시 내지 않고, 틀린 연결이 든 여러 단어를 더 자주 고릅니다.
+const WEAK_BOOST: f64 = 4.0;
 
 /// 단어에 든 약한 연결 점수의 합. 앞뒤 공백도 붙여서 단어 시작/끝 연결도 셉니다.
 fn weak_score(keys: &str, weak: &[([char; 2], f64)]) -> f64 {
@@ -64,14 +63,12 @@ fn pseudo(rng: &mut impl Rng, list: &WordList, keys: &[char], focus: Option<char
 }
 
 /// `max_width`칸 안에 들어가는 한 줄 (한글은 2칸).
-/// `review`는 전에 틀린 단어들. 열린 키로만 되어 있고 집중 키가 든 것만 섞어 넣습니다.
 /// `weak`는 약한 연결([앞 키, 키], 점수). 이 연결이 든 진짜 단어를 더 자주 고릅니다.
 pub fn build_line(
     rng: &mut impl Rng,
     list: &WordList,
     unlocked: &[char],
     focus: Option<char>,
-    review: &[Item],
     weak: &[([char; 2], f64)],
     max_width: usize,
 ) -> Vec<Item> {
@@ -107,25 +104,10 @@ pub fn build_line(
         })
     };
 
-    let mut review: Vec<&Item> = review
-        .iter()
-        .filter(|r| r.keys.chars().all(|c| keys.contains(&c)))
-        .filter(|r| focus.is_none_or(|f| r.keys.contains(f)))
-        .collect();
-
     let mut items: Vec<Item> = Vec::new();
     let mut width = 0;
     for _ in 0..200 {
-        let again = if !review.is_empty() && rng.random_bool(REVIEW_RATE) {
-            let i = rng.random_range(0..review.len());
-            Some(review.swap_remove(i).clone())
-        } else {
-            None
-        };
-        let Some(item) = again
-            .or_else(|| pick_real(rng, &used))
-            .or_else(|| pseudo(rng, list, &keys, focus))
-        else {
+        let Some(item) = pick_real(rng, &used).or_else(|| pseudo(rng, list, &keys, focus)) else {
             continue;
         };
 
@@ -187,7 +169,7 @@ mod tests {
             for unlocked in sets {
                 let keys = chars(unlocked);
                 for _ in 0..100 {
-                    let items = build_line(&mut rng, &list, &keys, keys.last().copied(), &[], &[], 50);
+                    let items = build_line(&mut rng, &list, &keys, keys.last().copied(), &[], 50);
                     let text = line_text(&items);
                     assert!(!items.is_empty());
                     assert!(display_width(&text) <= 50, "{text}");
@@ -211,36 +193,12 @@ mod tests {
             let keys = chars(unlocked);
             for f in focuses.chars() {
                 for _ in 0..50 {
-                    for item in build_line(&mut rng, &list, &keys, Some(f), &[], &[], 50) {
+                    for item in build_line(&mut rng, &list, &keys, Some(f), &[], 50) {
                         assert!(item.keys.contains(f), "'{f}' not in {item:?}");
                     }
                 }
             }
         }
-    }
-
-    #[test]
-    fn review_words_only_with_focus_key() {
-        let list = WordList::english();
-        let mut rng = StdRng::seed_from_u64(9);
-        let keys = chars("fjdkslaeit");
-        let word = |w: &str| Item {
-            text: w.into(),
-            keys: w.into(),
-            real: true,
-        };
-        // 'tide'에는 t가 있고 'side'에는 없음, 'tick'은 잠긴 키(c)가 있음.
-        let review = [word("tide"), word("side"), word("tick")];
-        let (mut tide, mut side, mut tick) = (0, 0, 0);
-        for _ in 0..200 {
-            for item in build_line(&mut rng, &list, &keys, Some('t'), &review, &[], 50) {
-                tide += (item.text == "tide") as usize;
-                side += (item.text == "side") as usize;
-                tick += (item.text == "tick") as usize;
-            }
-        }
-        assert!(tide > 50, "tide {tide}");
-        assert_eq!((side, tick), (0, 0));
     }
 
     #[test]
@@ -250,7 +208,7 @@ mod tests {
         let keys = chars("fjdkslaeit");
         for f in ['t', 'e', 'a'] {
             for _ in 0..100 {
-                for item in build_line(&mut rng, &list, &keys, Some(f), &[], &[], 50) {
+                for item in build_line(&mut rng, &list, &keys, Some(f), &[], 50) {
                     assert!(item.real, "가짜 단어: {item:?} (focus {f})");
                 }
             }
@@ -269,7 +227,7 @@ mod tests {
             .count();
         assert!(real_with_j < ENOUGH_REAL_WORDS, "{real_with_j}");
         for _ in 0..100 {
-            let items = build_line(&mut rng, &list, &keys, Some('j'), &[], &[], 50);
+            let items = build_line(&mut rng, &list, &keys, Some('j'), &[], 50);
             let mut count: HashMap<&str, usize> = HashMap::new();
             for item in items.iter().filter(|i| i.real) {
                 *count.entry(item.text.as_str()).or_insert(0) += 1;
@@ -290,7 +248,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(13);
             let (mut with, mut total) = (0, 0);
             for _ in 0..300 {
-                for item in build_line(&mut rng, &list, &keys, Some('e'), &[], weak, 50) {
+                for item in build_line(&mut rng, &list, &keys, Some('e'), weak, 50) {
                     total += 1;
                     with += item.keys.contains("th") as usize;
                 }
@@ -300,6 +258,24 @@ mod tests {
         let before = share_with_th(&[]);
         let after = share_with_th(&[(['t', 'h'], 2.0)]);
         assert!(after > before * 1.5, "{before} -> {after}");
+    }
+
+    #[test]
+    fn a_missed_pair_usually_comes_back_next_line_in_other_words() {
+        let list = WordList::english();
+        let keys = chars("etaoinshrdl");
+        let weak = [(['t', 'h'], 1.0)];
+        let mut rng = StdRng::seed_from_u64(14);
+        let mut lines_with = 0;
+        let mut words = std::collections::HashSet::new();
+        for _ in 0..500 {
+            let items = build_line(&mut rng, &list, &keys, Some('r'), &weak, 56);
+            let with: Vec<&Item> = items.iter().filter(|i| i.keys.contains("th")).collect();
+            lines_with += !with.is_empty() as usize;
+            words.extend(with.iter().map(|i| i.text.clone()));
+        }
+        assert!(lines_with > 425, "{lines_with}/500");
+        assert!(words.len() >= 5, "{words:?}");
     }
 
     #[test]
