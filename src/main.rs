@@ -50,8 +50,9 @@ struct Args {
     #[arg(long, value_enum, default_value = "en")]
     lang: LangArg,
 
-    /// Per-key target speed to unlock the next key (WPM; Korean shows it x5 as keystrokes per minute)
-    #[arg(long, default_value_t = 40.0)]
+    /// Starting per-key target speed to unlock the next key (WPM; Korean shows it x5 as keystrokes
+    /// per minute). Once every key passes, the passed target + 5 is saved and used instead
+    #[arg(long, default_value_t = 30.0)]
     target_wpm: f64,
 
     /// Per-key target accuracy to unlock the next key (%)

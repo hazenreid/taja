@@ -34,7 +34,7 @@ pub struct App {
     pub layout: Layout,
     pub words: WordList,
     pub profile: Profile,
-    /// 지금 목표: `--target-wpm`에 진도 파일의 `wpm_raise`를 더한 값.
+    /// 지금 목표: 진도 파일에 올린 목표 속도가 있으면 그것, 없으면 시작 목표(`--target-wpm`).
     pub targets: Targets,
     pub target: Target,
     pub lesson: Lesson,
@@ -48,19 +48,21 @@ pub struct App {
 }
 
 impl App {
+    /// `targets.wpm`은 시작 목표. 모든 키를 통과해서 올린 목표가 진도 파일에 있으면 그것을 씁니다.
     pub fn new(
         layout: Layout,
         words: WordList,
-        profile: Profile,
+        mut profile: Profile,
         targets: Targets,
         save_path: PathBuf,
         message: Option<String>,
     ) -> Self {
+        profile.migrate_wpm_raise(targets.wpm);
         let mut app = App {
             layout,
             words,
             targets: Targets {
-                wpm: (targets.wpm + profile.wpm_raise).min(MAX_TARGET_WPM),
+                wpm: profile.target_wpm.unwrap_or(targets.wpm).min(MAX_TARGET_WPM),
                 ..targets
             },
             profile,
@@ -110,15 +112,15 @@ impl App {
         self.target = target;
     }
 
-    /// 모든 키를 열고 모두 통과했으면 목표 속도를 올리고 시작 키부터 다시 엽니다.
+    /// 모든 키를 열고 모두 통과했으면 목표 속도를 (통과한 목표 + 5)로 올리고 시작 키부터 다시 엽니다.
     /// 줄을 다 쳤을 때만 확인합니다. 올렸으면 알림 메시지를 돌려줍니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
         if !self.all_passed() || self.targets.wpm >= MAX_TARGET_WPM {
             return None;
         }
-        let step = WPM_STEP.min(MAX_TARGET_WPM - self.targets.wpm);
-        self.profile.raise_and_restart(step);
-        self.targets.wpm += step;
+        let wpm = (self.targets.wpm + WPM_STEP).min(MAX_TARGET_WPM);
+        self.profile.raise_and_restart(wpm);
+        self.targets.wpm = wpm;
         let keys: Vec<String> = self
             .profile
             .unlocked_keys()
@@ -376,21 +378,21 @@ mod tests {
     }
 
     #[test]
-    fn passing_every_key_raises_the_target_and_starts_over() {
+    fn passing_every_key_raises_the_passed_target_by_five() {
         let (mut app, dir) = app_for(WordList::english(), "raise");
         let fast = crate::progress::Sample {
             ms: Some(100),
             clean: true,
             word_start: false,
         };
-        let pass_all = |app: &mut App| {
+        // 모든 키를 열고 모두 통과한 상태에서 한 줄을 다 칩니다.
+        let pass_all_and_type_line = |app: &mut App| {
+            app.profile.unlocked = app.profile.order.len();
             for k in app.profile.unlocked_keys().to_vec() {
                 for _ in 0..30 {
                     app.profile.record(k, fast);
                 }
             }
-        };
-        let type_line = |app: &mut App| {
             let mut now = Instant::now();
             for c in app.target.keys.clone() {
                 now += Duration::from_millis(100);
@@ -399,11 +401,10 @@ mod tests {
         };
         let start_len = app.profile.start_len;
         assert!(start_len > 0);
-        // 모든 키를 열고 모두 통과한 상태에서 한 줄을 다 치면, 목표가 오르고 시작 키부터 다시.
-        app.profile.unlocked = app.profile.order.len();
-        pass_all(&mut app);
-        type_line(&mut app);
-        assert_eq!(app.targets.wpm, 25.0 + WPM_STEP);
+        // 시작 목표 25 → 통과하면 30, 시작 키부터 다시.
+        assert_eq!(app.targets.wpm, 25.0);
+        pass_all_and_type_line(&mut app);
+        assert_eq!(app.targets.wpm, 30.0);
         assert_eq!(app.profile.unlocked, start_len);
         assert!(
             app.message
@@ -411,27 +412,30 @@ mod tests {
                 .unwrap()
                 .contains("Target raised to 30 WPM")
         );
-        // 진도 파일에 저장돼서 다시 실행해도 올린 목표로.
-        let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
-        assert_eq!(loaded.wpm_raise, WPM_STEP);
-        let again = App::new(
-            Layout::qwerty(),
-            WordList::english(),
-            loaded,
-            Targets {
-                wpm: 25.0,
+        // 올린 목표는 진도 파일에 그대로 저장되므로, 시작 목표를 바꿔서 다시 실행해도 30.
+        let reopen = |start_wpm: f64| {
+            let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
+            assert_eq!(loaded.target_wpm, Some(30.0));
+            let targets = Targets {
+                wpm: start_wpm,
                 accuracy: 0.95,
-            },
-            app.save_path.clone(),
-            None,
-        );
-        assert_eq!(again.targets.wpm, 25.0 + WPM_STEP);
-        // 아직 잠긴 키가 있으면 올리지 않음.
-        pass_all(&mut app);
-        let unlocked = app.profile.unlocked;
-        type_line(&mut app);
-        assert_eq!(app.targets.wpm, 25.0 + WPM_STEP);
-        assert!(app.profile.unlocked >= unlocked);
+            };
+            App::new(
+                Layout::qwerty(),
+                WordList::english(),
+                loaded,
+                targets,
+                app.save_path.clone(),
+                None,
+            )
+        };
+        assert_eq!(reopen(40.0).targets.wpm, 30.0);
+        let mut again = reopen(10.0);
+        assert_eq!(again.targets.wpm, 30.0);
+        // 다시 다 통과하면 통과한 목표(30) + 5.
+        pass_all_and_type_line(&mut again);
+        assert_eq!(again.targets.wpm, 35.0);
+        assert_eq!(again.profile.target_wpm, Some(35.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

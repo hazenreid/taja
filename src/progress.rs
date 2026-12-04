@@ -196,8 +196,12 @@ pub struct Profile {
     /// 예전 진도 파일에는 없어서 0이면 불러올 때 다시 계산합니다.
     #[serde(default)]
     pub start_len: usize,
-    /// 모든 키를 열고 모두 통과할 때마다 목표 속도를 올린 양 (WPM, `--target-wpm`에 더함).
+    /// 모든 키를 열고 모두 통과해서 올린 지금 목표 속도 (WPM, 통과한 목표 + 5).
+    /// 없으면(아직 한 번도 다 통과하지 못했으면) 시작 목표 `--target-wpm`을 씁니다.
     #[serde(default)]
+    pub target_wpm: Option<f64>,
+    /// 예전 진도 파일에 있던 "시작 목표에 더한 양". 불러올 때 `target_wpm`으로 옮기고 다시 저장하지 않습니다.
+    #[serde(default, skip_serializing)]
     pub wpm_raise: f64,
 }
 
@@ -218,6 +222,7 @@ impl Profile {
             history: Vec::new(),
             weak_pairs: Vec::new(),
             start_len: plan.start_len,
+            target_wpm: None,
             wpm_raise: 0.0,
         }
     }
@@ -309,10 +314,19 @@ impl Profile {
         }
     }
 
-    /// 목표 속도를 `step`만큼 올리고 시작 키부터 다시 엽니다. 키별 기록과 약한 연결은 그대로.
-    pub fn raise_and_restart(&mut self, step: f64) {
-        self.wpm_raise += step;
+    /// 목표 속도를 `wpm`으로 올리고 시작 키부터 다시 엽니다. 키별 기록과 약한 연결은 그대로.
+    pub fn raise_and_restart(&mut self, wpm: f64) {
+        self.target_wpm = Some(wpm);
         self.unlocked = self.start_len.max(1).min(self.order.len());
+    }
+
+    /// 예전 진도 파일은 시작 목표에 더한 양(`wpm_raise`)만 저장했습니다.
+    /// 지금 시작 목표에 더해서 목표 속도(`target_wpm`)로 옮깁니다.
+    pub fn migrate_wpm_raise(&mut self, start_wpm: f64) {
+        if self.target_wpm.is_none() && self.wpm_raise > 0.0 {
+            self.target_wpm = Some(start_wpm + self.wpm_raise);
+        }
+        self.wpm_raise = 0.0;
     }
 
     /// 키 하나를 맞게 쳤을 때 (`prev` → `ch`). 이 자리에서 틀렸었으면 그 연결의 점수를 올리고,
@@ -531,7 +545,7 @@ mod tests {
     fn old_profiles_still_load() {
         let mut json: serde_json::Value = serde_json::to_value(profile()).unwrap();
         let obj = json.as_object_mut().unwrap();
-        for field in ["weak_pairs", "start_len", "wpm_raise"] {
+        for field in ["weak_pairs", "start_len", "target_wpm"] {
             obj.remove(field);
         }
         // 예전에 저장하던 틀린 단어 목록은 읽을 때 무시합니다.
@@ -542,7 +556,25 @@ mod tests {
         let p: Profile = serde_json::from_value(json).unwrap();
         assert!(p.weak_pairs.is_empty());
         assert_eq!(p.start_len, 0);
-        assert_eq!(p.wpm_raise, 0.0);
+        assert_eq!(p.target_wpm, None);
+    }
+
+    #[test]
+    fn old_raise_amount_becomes_a_target_once() {
+        let mut json: serde_json::Value = serde_json::to_value(profile()).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("target_wpm");
+        obj.insert("wpm_raise".into(), serde_json::json!(5.0));
+        let mut p: Profile = serde_json::from_value(json).unwrap();
+        assert_eq!(p.wpm_raise, 5.0);
+        p.migrate_wpm_raise(30.0);
+        assert_eq!(p.target_wpm, Some(35.0));
+        // 옮긴 뒤에는 시작 목표가 바뀌어도 그대로이고, 예전 값은 다시 저장하지 않음.
+        p.migrate_wpm_raise(40.0);
+        assert_eq!(p.target_wpm, Some(35.0));
+        let saved = serde_json::to_value(&p).unwrap();
+        assert!(saved.get("wpm_raise").is_none(), "{saved}");
+        assert_eq!(saved["target_wpm"], 35.0);
     }
 
     #[test]
