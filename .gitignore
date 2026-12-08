@@ -3,3 +3,6 @@
 # Personal books and local fallback progress
 *.[eE][pP][uU][bB]
 /.taja/
+
+# macOS Finder metadata
+.DS_Store
