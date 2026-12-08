@@ -133,6 +133,37 @@ fn html_text(html: &str) -> String {
     out
 }
 
+/// XHTML is XML, not HTML5. In particular, empty elements such as
+/// <span aria-hidden="true"/> must not become ancestors of following prose.
+fn xhtml_text(html: &str) -> Result<String, roxmltree::Error> {
+    let options = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let doc = roxmltree::Document::parse_with_options(html, options)?;
+    let Some(body) = doc.descendants().find(|n| n.has_tag_name("body")) else {
+        return Ok(String::new());
+    };
+    let excluded = |n: roxmltree::Node<'_, '_>| {
+        n.is_element() && (matches!(n.tag_name().name(),
+            "script" | "style" | "nav" | "svg" | "math" | "rt" | "rp" | "noscript")
+            || n.attribute("hidden").is_some()
+            || n.attribute("aria-hidden") == Some("true"))
+    };
+    let block = |name: &str| matches!(name,
+        "p" | "div" | "section" | "article" | "blockquote" | "br" | "hr" |
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "dt" | "dd" | "pre" | "tr");
+    let mut out = String::new();
+    for node in body.descendants() {
+        if node.ancestors().any(excluded) { continue; }
+        if node.is_element() {
+            if block(node.tag_name().name()) { out.push('\n'); }
+        } else if node.is_text() {
+            if let Some(text) = node.text() {
+                out.extend(text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Stable normalization. Newlines mark paragraph/chapter boundaries; ordinary
 /// whitespace is collapsed. ASCII and modern Hangul are the supported input.
 fn normalize(raw: &str, lang: Lang) -> Vec<char> {
@@ -184,6 +215,9 @@ struct ChapterReport {
     resource: String,
     path: String,
     mime: String,
+    source_bytes: usize,
+    parser: &'static str,
+    legacy_chars: usize,
     raw_chars: usize,
     range: Option<(usize, usize)>,
     status: &'static str,
@@ -209,6 +243,9 @@ impl Book {
                 resource: doc.get_current_id().unwrap_or_default(),
                 path: doc.get_current_path().map(|p| format!("{p:?}")).unwrap_or_default(),
                 mime: doc.get_current_mime().unwrap_or_default(),
+                source_bytes: 0,
+                parser: "-",
+                legacy_chars: 0,
                 raw_chars: 0,
                 range: None,
                 status: "unreadable",
@@ -229,7 +266,24 @@ impl Book {
                 report(row);
                 continue;
             }
-            let raw = html_text(&html);
+            row.source_bytes = html.len();
+            let legacy = html_text(&html);
+            row.legacy_chars = normalize(&legacy, lang).len();
+            let raw = if row.mime.contains("xhtml") {
+                match xhtml_text(&html) {
+                    Ok(raw) => {
+                        row.parser = "xml";
+                        raw
+                    }
+                    Err(_) => {
+                        row.parser = "html-fallback";
+                        legacy
+                    }
+                }
+            } else {
+                row.parser = "html";
+                legacy
+            };
             row.raw_chars = raw.chars().count();
             let chapter = normalize(&raw, lang);
             if chapter.is_empty() {
@@ -259,14 +313,19 @@ pub fn info(path: &Path, lang: Lang, directory: &Path) -> Result<(), String> {
             Some((s, e)) => (s.to_string(), e.to_string(), e - s),
             None => ("-".into(), "-".into(), 0),
         };
-        println!("#{:03} {} id={:?} mime={:?} raw={} chars={} range={}..{} status={}",
-            row.index, row.path, row.resource, row.mime, row.raw_chars, count, start, end, row.status);
+        println!("#{:03} {} id={:?} mime={:?} bytes={} parser={} old_chars={} raw={} chars={} range={}..{} status={}",
+            row.index, row.path, row.resource, row.mime, row.source_bytes, row.parser, row.legacy_chars, row.raw_chars, count, start, end, row.status);
         reports.push(row);
     });
     let book = result?;
     let included = reports.iter().filter(|r| r.range.is_some()).count();
     println!("Spine items: {} | Included: {} | Skipped: {} | Total chars: {}",
         reports.len(), included, reports.len() - included, book.text.len());
+    let changed = reports.iter().filter(|r| r.legacy_chars != r.range.map_or(0, |(s, e)| e - s)).count();
+    println!("Items with changed character counts: {changed}");
+    if changed > 0 {
+        println!("Note: offsets saved before the XHTML parser update may refer to different text; consider --reset for this book.");
+    }
     let save = directory.join(format!("{}-{}.json", book.id, lang.name()));
     let offset = load_position(&save, book.text.len())?;
     let resume = skip_breaks(&book.text, offset);
@@ -833,6 +892,20 @@ mod tests {
         let html = "<body><nav>skip</nav><p>Hello <em>world</em>!</p><p>Next &amp; last.</p><script>skip</script></body>";
         let text: String = normalize(&html_text(html), Lang::En).into_iter().collect();
         assert_eq!(text, "Hello world!\nNext & last.");
+    }
+
+    #[test]
+    fn xhtml_empty_hidden_span_does_not_swallow_following_prose() {
+        let html = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>3</h1><div><span aria-hidden="true"/><p>Visible <em>text</em>.</p><span hidden="hidden">Skip me</span><p>Next.</p></div></body></html>"#;
+        let text: String = normalize(&xhtml_text(html).unwrap(), Lang::En).into_iter().collect();
+        assert_eq!(text, "3\nVisible text.\nNext.");
+    }
+
+    #[test]
+    fn xhtml_namespaces_and_entities_are_supported() {
+        let html = r#"<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:body><h:p>A &amp; B &#160; C.</h:p></h:body></h:html>"#;
+        let text: String = normalize(&xhtml_text(html).unwrap(), Lang::En).into_iter().collect();
+        assert_eq!(text, "A & B C.");
     }
 
     #[test]
