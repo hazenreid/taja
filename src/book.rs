@@ -1,0 +1,427 @@
+//! Local EPUB transcription: no unlocks, no adaptive profile, no network access.
+use std::fs;
+use std::io::{self, Cursor};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use epub::doc::EpubDoc;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Alignment, Constraint, Layout as Split};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Frame};
+use scraper::{Html, Selector};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::hangul;
+use crate::layout::{COLS, Layout};
+use crate::lesson::{Lesson, Outcome};
+use crate::target::Target;
+use crate::words::line::Item;
+use crate::words::{Lang, char_width};
+
+const FORMAT_VERSION: u32 = 1;
+
+fn book_id(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Keep inline markup contiguous; mark block boundaries and omit non-reading elements.
+fn html_text(html: &str) -> String {
+    let doc = Html::parse_document(html);
+    let body = Selector::parse("body").expect("constant selector");
+    let Some(body) = doc.select(&body).next() else { return String::new() };
+    let excluded = |e: &scraper::node::Element| {
+        matches!(e.name(), "script" | "style" | "nav" | "svg" | "math" | "rt" | "rp" | "noscript")
+            || e.attr("hidden").is_some()
+            || e.attr("aria-hidden") == Some("true")
+    };
+    let block = |name: &str| matches!(name,
+        "p" | "div" | "section" | "article" | "blockquote" | "br" | "hr" |
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "dt" | "dd" | "pre" | "tr");
+    let mut out = String::new();
+    // Block starts provide paragraph boundaries without splitting inline markup.
+    for node in body.descendants() {
+        if node.ancestors().any(|a| a.value().as_element().is_some_and(excluded)) {
+            continue;
+        }
+        if let Some(e) = node.value().as_element() {
+            if !excluded(e) && block(e.name()) { out.push('\n'); }
+        } else if let Some(t) = node.value().as_text() {
+            out.extend(t.chars().map(|c| if c.is_whitespace() { ' ' } else { c }));
+        }
+    }
+    out
+}
+
+/// Stable normalization. Newlines mark paragraph/chapter boundaries; ordinary
+/// whitespace is collapsed. ASCII and modern Hangul are the supported input.
+fn normalize(raw: &str, lang: Lang) -> Vec<char> {
+    let mut mapped = String::new();
+    for c in raw.nfc() {
+        match c {
+            '\n' | '\r' => mapped.push('\n'),
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{2032}' => mapped.push('\''),
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2033}' => mapped.push('"'),
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => mapped.push('-'),
+            '\u{2026}' => mapped.push_str("..."),
+            '\u{00ad}' | '\u{200b}' | '\u{feff}' => {},
+            c if c.is_whitespace() => mapped.push(' '),
+            c if c.is_ascii_graphic() => mapped.push(c),
+            c if lang == Lang::Ko && hangul::is_syllable(c) => mapped.push(c),
+            c => {
+                // Latin accented letters can usually be typed as their ASCII base.
+                let decomposed: String = c.to_string().nfkd()
+                    .filter(|d| d.is_ascii_graphic()).collect();
+                if decomposed.is_empty() { mapped.push(' '); }
+                else { mapped.push_str(&decomposed); }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut pending = None;
+    for c in mapped.chars() {
+        if c == '\n' { pending = Some('\n'); }
+        else if c == ' ' { if pending.is_none() { pending = Some(' '); } }
+        else {
+            if !out.is_empty() {
+                if let Some(sep) = pending { out.push(sep); }
+            }
+            pending = None;
+            out.push(c);
+        }
+    }
+    out
+}
+
+struct Book {
+    text: Vec<char>,
+    id: String,
+}
+
+impl Book {
+    fn open(path: &Path, lang: Lang) -> Result<Self, String> {
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read EPUB: {e}"))?;
+        let id = book_id(&bytes);
+        let mut doc = EpubDoc::from_reader(Cursor::new(bytes))
+            .map_err(|e| format!("Invalid EPUB: {e:?}"))?;
+        let mut text = Vec::new();
+        for i in 0..doc.get_num_chapters() {
+            doc.set_current_chapter(i);
+            let Some((html, mime)) = doc.get_current_str() else {
+                // Non-text spine items (e.g. a cover image) need no transcription.
+                if doc.get_current_mime()
+                    .is_some_and(|mime| !mime.contains("html")) { continue; }
+                return Err(format!("Cannot read EPUB chapter {} (possibly encrypted)", i + 1));
+            };
+            if !mime.contains("html") { continue; }
+            let chapter = normalize(&html_text(&html), lang);
+            if chapter.is_empty() { continue; }
+            if !text.is_empty() { text.push('\n'); }
+            text.extend(chapter);
+        }
+        if text.is_empty() { return Err("No supported text in EPUB; check --lang".into()); }
+        Ok(Self { text, id })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Position {
+    version: u32,
+    offset: usize,
+}
+
+fn load_position(path: &Path, total: usize) -> Result<usize, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("Cannot read EPUB progress: {e}")),
+    };
+    let p: Position = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid EPUB progress: {e}"))?;
+    if p.version != FORMAT_VERSION || p.offset > total {
+        return Err("Incompatible EPUB progress; use --reset to start over".into());
+    }
+    Ok(p.offset)
+}
+
+fn save_position(path: &Path, offset: usize) -> io::Result<()> {
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    let json = serde_json::to_string(&Position { version: FORMAT_VERSION, offset })
+        .map_err(io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(tmp, path)
+}
+
+fn skip_breaks(text: &[char], mut offset: usize) -> usize {
+    while text.get(offset).is_some_and(|c| c.is_whitespace()) { offset += 1; }
+    offset
+}
+
+/// Return a line's exclusive end (character offsets, not bytes or terminal columns).
+fn line_end(text: &[char], start: usize, width: usize) -> usize {
+    let mut end = start;
+    let mut used = 0;
+    let mut last_space = None;
+    while let Some(&c) = text.get(end) {
+        if c == '\n' { break; }
+        let w = char_width(c);
+        if used + w > width && end > start {
+            if c == ' ' { break; }
+            return last_space.filter(|&s| s > start).unwrap_or(end);
+        }
+        if c == ' ' { last_space = Some(end); }
+        used += w;
+        end += 1;
+    }
+    end
+}
+
+fn make_target(text: &[char]) -> Target {
+    let mut keys = String::new();
+    for &c in text {
+        if let Some(k) = hangul::syllable_keys(c) { keys.push_str(&k); }
+        else { keys.push(c); }
+    }
+    Target::from_items(&[Item { text: text.iter().collect(), keys, real: true }])
+}
+
+struct BookApp {
+    book: Book,
+    layout: Layout,
+    lang: Lang,
+    path: PathBuf,
+    title: String,
+    start: usize,
+    end: usize,
+    target: Target,
+    lesson: Lesson,
+    width: usize,
+    last_line: Option<(f64, f64)>,
+    message: Option<String>,
+    quit: bool,
+}
+
+impl BookApp {
+    fn new(book: Book, layout: Layout, lang: Lang, path: PathBuf, title: String, offset: usize) -> Self {
+        Self {
+            book, layout, lang, path, title, start: offset, end: offset,
+            target: Target::default(), lesson: Lesson::new(""), width: 56,
+            last_line: None, message: None, quit: false,
+        }
+    }
+
+    fn start_line(&mut self, offset: usize) {
+        self.start = skip_breaks(&self.book.text, offset);
+        self.end = line_end(&self.book.text, self.start, self.width);
+        self.target = make_target(&self.book.text[self.start..self.end]);
+        self.lesson = Lesson::new(&self.target.keys.iter().collect::<String>());
+    }
+
+    fn position(&self) -> usize {
+        self.start + self.target.units.iter().take_while(|u| u.end <= self.lesson.pos).count()
+    }
+
+    fn done(&self) -> bool { self.start >= self.book.text.len() }
+
+    fn save(&self) -> Result<(), String> {
+        save_position(&self.path, self.position()).map_err(|e| format!("Cannot save EPUB progress: {e}"))
+    }
+
+    fn resize(&mut self, w: u16) {
+        self.width = (w as usize).saturating_sub(8).clamp(4, 56);
+        // Never discard an in-progress line. The UI wraps it if the terminal shrinks.
+        if self.lesson.pos == 0 && !self.lesson.is_blocked() {
+            self.start_line(self.start);
+        }
+    }
+
+    fn type_char(&mut self, c: char, now: Instant) -> Result<(), String> {
+        if self.done() { return Ok(()); }
+        if hangul::is_hangul_input(c) {
+            self.message = Some("Switch the OS input to English".into());
+            return Ok(());
+        }
+        self.message = None;
+        if matches!(self.lesson.type_char(c, now), Outcome::Correct { .. }) && self.lesson.is_done() {
+            self.last_line = Some((self.lesson.wpm(now).unwrap_or(0.0), self.lesson.accuracy().unwrap_or(0.0)));
+            self.start_line(self.end);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn speed(&self, wpm: f64) -> String {
+        match self.lang {
+            Lang::En => format!("{wpm:.0} WPM"),
+            Lang::Ko => format!("{:.0} KPM", wpm * 5.0),
+        }
+    }
+}
+
+fn draw(f: &mut Frame, app: &BookApp) {
+    let area = f.area();
+    let keyboard_height = if area.height >= 12 { 5 } else { 0 };
+    let [header, practice, keyboard, footer] = Split::vertical([
+        Constraint::Length(2),
+        Constraint::Min(0),
+        Constraint::Length(keyboard_height),
+        Constraint::Length(1),
+    ]).areas(area);
+    let percent = app.position() as f64 * 100.0 / app.book.text.len() as f64;
+    let live = app.lesson.wpm(Instant::now()).map(|w| app.speed(w)).unwrap_or_else(|| "-".into());
+    let last = app.last_line.map(|(w, a)| format!("  last {} · {:.0}%", app.speed(w), a * 100.0)).unwrap_or_default();
+    f.render_widget(Paragraph::new(vec![
+        Line::raw(format!(" taja · EPUB · {} · {}", app.layout.name, app.title)),
+        Line::raw(format!(" Book {percent:.1}% ({}/{})  now {live}{last}", app.position(), app.book.text.len())),
+    ]), header);
+
+    let mut lines = Vec::new();
+    if app.done() {
+        lines.push(Line::styled("Book completed!", Style::new().fg(Color::Green)));
+    } else {
+        let pos = app.lesson.pos;
+        lines.push(Line::from(app.target.units.iter().map(|u| {
+            let style = if u.end <= pos {
+                let wrong = app.lesson.had_error[u.start..u.end].iter().any(|&e| e);
+                Style::new().fg(if wrong { Color::Red } else { Color::Green })
+            } else if u.start <= pos {
+                if app.lesson.is_blocked() { Style::new().fg(Color::White).bg(Color::Red) }
+                else { Style::new().fg(Color::Black).bg(Color::White).add_modifier(Modifier::BOLD) }
+            } else { Style::new().fg(Color::White) };
+            Span::styled(u.ch.to_string(), style)
+        }).collect::<Vec<_>>()));
+        if app.lang == Lang::Ko {
+            lines.push(Line::from(app.target.units.iter().map(|u| {
+                match app.target.typed_form(u, pos) {
+                    Some(c) => Span::styled(c.to_string(), Style::new().fg(if pos < u.end { Color::Cyan } else { Color::DarkGray })),
+                    None => Span::raw(" ".repeat(char_width(u.ch))),
+                }
+            }).collect::<Vec<_>>()));
+        }
+    }
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center)
+        .wrap(Wrap { trim: false })
+        .block(Block::new().borders(Borders::ALL).padding(Padding::vertical(1)).title(" Practice ")), practice);
+
+    if keyboard_height > 0 {
+        // Same ortholinear keyboard layout as the trainer. No locked/mastered colors.
+        // A wrong input reveals a hint, but reading pauses do not count as mistakes.
+        let hint = app.lesson.is_blocked().then(|| app.lesson.current()).flatten();
+        let mut rows = Vec::new();
+        for (r, row) in app.layout.keys.iter().enumerate() {
+            let mut spans = Vec::new();
+            for c in 0..row.len() {
+                if c == COLS / 2 { spans.push(Span::raw("  ")); }
+                if let Some(ch) = app.layout.key_at(r, c) {
+                    let label = app.lang.key_label(ch);
+                    let cell = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
+                        format!(" {label}")
+                    } else { format!(" {label} ") };
+                    let style = if hint == Some(ch) {
+                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+                    } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
+                        Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD)
+                    } else { Style::new().fg(Color::White) };
+                    spans.push(Span::styled(cell, style));
+                } else { spans.push(Span::styled(" · ", Style::new().fg(Color::DarkGray))); }
+                spans.push(Span::raw(" "));
+            }
+            rows.push(Line::from(spans));
+        }
+        let title = match hint {
+            Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
+            Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
+            _ => " Keyboard ".into(),
+        };
+        f.render_widget(Paragraph::new(rows).alignment(Alignment::Center)
+            .block(Block::new().borders(Borders::ALL).title(title)), keyboard);
+    }
+    let status = app.message.as_deref().unwrap_or(" Esc / Ctrl+C save and quit");
+    f.render_widget(Paragraph::new(status), footer);
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut BookApp) -> Result<(), String> {
+    app.resize(terminal.size().map_err(|e| e.to_string())?.width);
+    while !app.quit {
+        terminal.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
+        if !event::poll(Duration::from_millis(250)).map_err(|e| e.to_string())? { continue; }
+        match event::read().map_err(|e| e.to_string())? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                match key.code {
+                    KeyCode::Esc => app.quit = true,
+                    KeyCode::Char('c') if ctrl => app.quit = true,
+                    KeyCode::Char(c) if !ctrl => app.type_char(c, Instant::now())?,
+                    _ => {}
+                }
+            }
+            Event::Resize(w, _) => app.resize(w),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: bool) -> Result<(), String> {
+    let book = Book::open(path, lang)?;
+    let save = directory.join(format!("{}-{}.json", book.id, lang.name()));
+    let offset = if reset { 0 } else { load_position(&save, book.text.len())? };
+    let title = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut app = BookApp::new(book, layout, lang, save, title, offset);
+    app.start_line(offset);
+    app.save()?;
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal, &mut app);
+    ratatui::restore();
+    let saved = app.save();
+    result.and(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_inline_text_and_omits_navigation() {
+        let html = "<body><nav>skip</nav><p>Hello <em>world</em>!</p><p>Next &amp; last.</p><script>skip</script></body>";
+        let text: String = normalize(&html_text(html), Lang::En).into_iter().collect();
+        assert_eq!(text, "Hello world!\nNext & last.");
+    }
+
+    #[test]
+    fn normalizes_punctuation_and_keeps_korean() {
+        let text: String = normalize("“Hello”—café… 한글!", Lang::Ko).into_iter().collect();
+        assert_eq!(text, "\"Hello\"-cafe... 한글!");
+        let target = make_target(&['한', '!', 'A']);
+        assert_eq!(target.keys.iter().collect::<String>(), "gks!A");
+        assert_eq!(target.units[0].end, 3);
+    }
+
+    #[test]
+    fn wraps_without_losing_words() {
+        let text: Vec<char> = "one two three\nfour".chars().collect();
+        let end = line_end(&text, 0, 8);
+        assert_eq!(text[..end].iter().collect::<String>(), "one two");
+        let start = skip_breaks(&text, end);
+        let end = line_end(&text, start, 8);
+        assert_eq!(text[start..end].iter().collect::<String>(), "three");
+        assert_eq!(skip_breaks(&text, end), 14);
+    }
+
+    #[test]
+    fn hash_depends_only_on_bytes_and_position_roundtrips() {
+        assert_eq!(book_id(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_ne!(book_id(b"abc"), book_id(b"abcd"));
+        let dir = std::env::temp_dir().join(format!("taja-book-test-{}", std::process::id()));
+        let path = dir.join("position.json");
+        save_position(&path, 12).unwrap();
+        assert_eq!(load_position(&path, 20).unwrap(), 12);
+        assert!(load_position(&path, 5).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
