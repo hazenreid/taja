@@ -55,6 +55,10 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     epub: Option<std::path::PathBuf>,
 
+    /// Inspect EPUB extraction and saved progress without starting practice
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["epub", "reset", "paths"])]
+    epub_info: Option<std::path::PathBuf>,
+
     /// Starting per-key target speed to unlock the next key (WPM; Korean shows it x5 as keystrokes
     /// per minute). Once every key passes, the passed target + 5 is saved and used instead
     #[arg(long, default_value_t = 30.0)]
@@ -90,6 +94,13 @@ fn main() -> ExitCode {
 
 fn run_app(args: Args) -> Result<(), String> {
     let paths = Paths::detect();
+    let lang = match args.lang {
+        LangArg::En => Lang::En,
+        LangArg::Ko => Lang::Ko,
+    };
+    if let Some(path) = &args.epub_info {
+        return book::info(path, lang, &paths.profiles.join("books"));
+    }
     if args.paths {
         match &paths.layouts {
             Some(dir) => println!("Layouts folder:  {}", dir.display()),
@@ -112,10 +123,6 @@ fn run_app(args: Args) -> Result<(), String> {
     };
 
     let layout = Layout::load(&args.layout, paths.layouts.as_deref())?;
-    let lang = match args.lang {
-        LangArg::En => Lang::En,
-        LangArg::Ko => Lang::Ko,
-    };
     if let Some(path) = &args.epub {
         return book::run(path, layout, lang, &paths.profiles.join("books"), args.reset);
     }
