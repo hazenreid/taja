@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use epub::doc::EpubDoc;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Alignment, Constraint, Layout as Split};
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
@@ -337,15 +337,40 @@ impl BookApp {
     }
 }
 
+/// Stack the widgets at the top; unused terminal rows remain below the footer.
+fn book_areas(area: Rect, practice_height: u16) -> [Rect; 4] {
+    let practice = practice_height.min(area.height);
+    let header = 2.min(area.height - practice);
+    let footer = 1.min(area.height - practice - header);
+    let keyboard = if area.height - practice - header - footer >= 5 { 5 } else { 0 };
+    let mut y = area.y;
+    [header, practice, keyboard, footer].map(|height| {
+        let rect = Rect::new(area.x, y, area.width, height);
+        y = y.saturating_add(height);
+        rect
+    })
+}
+
+/// Normal lines fit on one row. Reserve extra rows if the terminal is narrowed
+/// during an active lesson, without restarting that lesson.
+fn practice_height(app: &BookApp, width: u16) -> u16 {
+    let width = width.saturating_sub(2).max(2) as usize;
+    let mut offset = app.start;
+    let mut rows = 0u16;
+    while offset < app.end {
+        let end = line_end(&app.book.text[..app.end], offset, width);
+        offset = skip_breaks(&app.book.text[..app.end], end.max(offset + 1));
+        rows = rows.saturating_add(1);
+    }
+    let rows = rows.max(1);
+    let rows = if app.lang == Lang::Ko && !app.done() { rows.saturating_mul(2) } else { rows };
+    rows.saturating_add(4) // borders and vertical padding
+}
+
 fn draw(f: &mut Frame, app: &BookApp) {
     let area = f.area();
-    let keyboard_height = if area.height >= 12 { 5 } else { 0 };
-    let [header, practice, keyboard, footer] = Split::vertical([
-        Constraint::Length(2),
-        Constraint::Min(0),
-        Constraint::Length(keyboard_height),
-        Constraint::Length(1),
-    ]).areas(area);
+    let [header, practice, keyboard, footer] = book_areas(area, practice_height(app, area.width));
+    let keyboard_height = keyboard.height;
     let percent = app.position() as f64 * 100.0 / app.book.text.len() as f64;
     let live = app.lesson.wpm(Instant::now()).map(|w| app.speed(w)).unwrap_or_else(|| "-".into());
     let last = app.last_line.map(|(w, a)| format!("  last {} · {:.0}%", app.speed(w), a * 100.0)).unwrap_or_default();
@@ -460,6 +485,33 @@ pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: boo
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn book_widgets_stay_together_on_tall_terminals() {
+        for height in [14, 30, 100] {
+            for practice_height in [5, 6] {
+                let [header, practice, keyboard, footer] =
+                    book_areas(Rect::new(0, 0, 80, height), practice_height);
+                assert_eq!(header.height, 2);
+                assert_eq!(practice.height, practice_height);
+                assert_eq!(practice.y, 2);
+                assert_eq!(keyboard.y, 2 + practice_height);
+                assert_eq!(keyboard.height, 5);
+                assert_eq!(footer.y, keyboard.y + keyboard.height);
+                assert_eq!(footer.height, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn small_book_terminal_prioritizes_practice() {
+        let [header, practice, keyboard, footer] = book_areas(Rect::new(0, 0, 80, 9), 6);
+        assert_eq!(practice.height, 6);
+        assert_eq!(header.height, 2);
+        assert_eq!(keyboard.height, 0);
+        assert_eq!(footer.y, 8);
+        assert_eq!(footer.height, 1);
+    }
 
     #[test]
     fn unpacked_package_opens_and_has_stable_id() {
