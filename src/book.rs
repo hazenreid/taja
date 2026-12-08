@@ -449,10 +449,45 @@ impl BookApp {
                 self.previous.remove(0);
             }
         }
-        self.start = next;
-        self.end = line_end(&self.book.text, self.start, self.width);
-        self.target = make_target(&self.book.text[self.start..self.end]);
+        let end = line_end(&self.book.text, next, self.width);
+        self.set_line(next, end);
+    }
+
+    fn set_line(&mut self, start: usize, end: usize) {
+        self.start = start;
+        self.end = end;
+        self.target = make_target(&self.book.text[start..end]);
         self.lesson = Lesson::new(&self.target.keys.iter().collect::<String>());
+    }
+
+    /// Use the actual previous lesson boundary when possible, including after
+    /// a manual skip. Otherwise recover the preceding line from the book.
+    fn previous_line(&self, before: usize, width: usize) -> Option<(usize, usize)> {
+        self.previous.iter().rev().copied().find(|&(s, e)| {
+            s < before && e <= before && skip_breaks(&self.book.text, e) == before
+                && self.book.text[s..e].iter().map(|&c| char_width(c)).sum::<usize>() <= width
+        }).or_else(|| preceding_line(&self.book.text, before, width))
+    }
+
+    /// Navigate without recording a completed lesson or an error.
+    /// Return whether the resume position changed, so the caller can save it.
+    fn move_line(&mut self, forward: bool) -> bool {
+        if forward {
+            let next = skip_breaks(&self.book.text, self.end);
+            if next >= self.book.text.len() || next <= self.start { return false; }
+            self.start_line(next);
+        } else {
+            let Some((start, end)) = self.previous_line(self.start, self.width) else {
+                return false;
+            };
+            // Discard history at/after the destination; future forward moves
+            // will record fresh boundaries rather than duplicate old entries.
+            self.previous.retain(|&(_, e)| e <= start);
+            self.set_line(start, end);
+        }
+        self.message = None;
+        self.last_line = None;
+        true
     }
 
     fn position(&self) -> usize {
@@ -571,15 +606,7 @@ fn book_rows(app: &BookApp, width: usize, limit: usize) -> Vec<(usize, usize)> {
     while previous.len() < previous_limit {
         // Use exact completed lesson boundaries whenever they still fit.
         // For a resumed book or a narrowed window, recover from the text.
-        let row = app.previous.iter().rev().copied().find(|&(s, e)| {
-            e <= before && e == {
-                let mut boundary = before;
-                while boundary > 0 && app.book.text[boundary - 1].is_whitespace() {
-                    boundary -= 1;
-                }
-                boundary
-            } && app.book.text[s..e].iter().map(|&c| char_width(c)).sum::<usize>() <= line_width
-        }).or_else(|| preceding_line(&app.book.text, before, line_width));
+        let row = app.previous_line(before, line_width);
         let Some(row) = row else { break; };
         if row.0 >= before { break; }
         previous.push(row);
@@ -702,7 +729,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
         f.render_widget(Paragraph::new(rows).alignment(Alignment::Center)
             .block(Block::new().borders(Borders::ALL).title(title)), keyboard);
     }
-    let status = app.message.as_deref().unwrap_or(" Esc / Ctrl+C save and quit");
+    let status = app.message.as_deref().unwrap_or(" PgUp/PgDn prev/next · Esc/Ctrl+C save & quit");
     f.render_widget(Paragraph::new(status), footer);
 }
 
@@ -721,6 +748,11 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut BookApp) -> Result<(), S
                 match key.code {
                     KeyCode::Esc => app.quit = true,
                     KeyCode::Char('c') if ctrl => app.quit = true,
+                    KeyCode::PageDown | KeyCode::PageUp => {
+                        if app.move_line(key.code == KeyCode::PageDown) {
+                            app.save()?;
+                        }
+                    }
                     KeyCode::Char(c) if !ctrl => {
                         let now = Instant::now();
                         app.tick(now);
@@ -755,6 +787,49 @@ pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: boo
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn page_navigation_moves_one_line_without_recording_errors() {
+        let book = Book { text: "First.\nSecond.\nThird.".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
+            PathBuf::new(), "Test".into(), 0);
+        app.start_line(0);
+        assert!(!app.move_line(false));
+        app.type_char('F', Instant::now()).unwrap();
+        assert_eq!(app.position(), 1);
+        assert!(app.move_line(true));
+        assert_eq!(app.position(), 7);
+        assert_eq!(app.lesson.pos, 0);
+        assert_eq!(app.lesson.accuracy(), None);
+        assert!(app.last_line.is_none());
+        assert!(app.move_line(true));
+        assert_eq!(app.position(), 15);
+        assert!(!app.move_line(true));
+        assert!(app.move_line(false));
+        assert_eq!(app.position(), 7);
+        assert!(app.move_line(false));
+        assert_eq!(app.position(), 0);
+        assert!(!app.move_line(false));
+        assert!(app.move_line(true));
+        assert_eq!(app.position(), 7);
+        assert_eq!(app.previous, vec![(0, 6)]);
+    }
+
+    #[test]
+    fn page_up_from_resumed_offset_preserves_the_boundary() {
+        let book = Book { text: "one two three four five".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
+            PathBuf::new(), "Test".into(), 14);
+        app.width = 8;
+        app.start_line(14);
+        assert!(app.move_line(false));
+        assert_eq!((app.start, app.end), (8, 13));
+        assert!(app.move_line(true));
+        assert_eq!(app.position(), 14);
+        assert!(app.move_line(false));
+        assert!(app.move_line(false));
+        assert_eq!((app.start, app.end), (0, 7));
+    }
 
     #[test]
     fn book_shows_three_previous_current_three_next_in_priority_order() {
