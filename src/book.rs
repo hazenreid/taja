@@ -178,29 +178,119 @@ struct Book {
     id: String,
 }
 
+#[derive(Debug)]
+struct ChapterReport {
+    index: usize,
+    resource: String,
+    path: String,
+    mime: String,
+    raw_chars: usize,
+    range: Option<(usize, usize)>,
+    status: &'static str,
+}
+
 impl Book {
     fn open(path: &Path, lang: Lang) -> Result<Self, String> {
+        Self::scan(path, lang, |_| {})
+    }
+
+    /// Both practice and diagnostics use exactly the same extraction pipeline.
+    fn scan(path: &Path, lang: Lang, mut report: impl FnMut(ChapterReport)) -> Result<Self, String> {
         let (bytes, id) = read_epub(path)?;
         let mut doc = EpubDoc::from_reader(Cursor::new(bytes))
             .map_err(|e| format!("Invalid EPUB: {e:?}"))?;
         let mut text = Vec::new();
         for i in 0..doc.get_num_chapters() {
-            doc.set_current_chapter(i);
+            if !doc.set_current_chapter(i) {
+                return Err(format!("Cannot select EPUB spine item {}", i + 1));
+            }
+            let mut row = ChapterReport {
+                index: i + 1,
+                resource: doc.get_current_id().unwrap_or_default(),
+                path: doc.get_current_path().map(|p| format!("{p:?}")).unwrap_or_default(),
+                mime: doc.get_current_mime().unwrap_or_default(),
+                raw_chars: 0,
+                range: None,
+                status: "unreadable",
+            };
             let Some((html, mime)) = doc.get_current_str() else {
-                // Non-text spine items (e.g. a cover image) need no transcription.
-                if doc.get_current_mime()
-                    .is_some_and(|mime| !mime.contains("html")) { continue; }
+                // Preserve the normal reader's treatment of non-text items.
+                if !row.mime.is_empty() && !row.mime.contains("html") {
+                    row.status = "skipped: non-HTML";
+                    report(row);
+                    continue;
+                }
+                report(row);
                 return Err(format!("Cannot read EPUB chapter {} (possibly encrypted)", i + 1));
             };
-            if !mime.contains("html") { continue; }
-            let chapter = normalize(&html_text(&html), lang);
-            if chapter.is_empty() { continue; }
+            row.mime = mime;
+            if !row.mime.contains("html") {
+                row.status = "skipped: non-HTML";
+                report(row);
+                continue;
+            }
+            let raw = html_text(&html);
+            row.raw_chars = raw.chars().count();
+            let chapter = normalize(&raw, lang);
+            if chapter.is_empty() {
+                row.status = if row.raw_chars == 0 { "skipped: empty body" } else { "skipped: no supported text" };
+                report(row);
+                continue;
+            }
             if !text.is_empty() { text.push('\n'); }
+            let start = text.len();
             text.extend(chapter);
+            row.range = Some((start, text.len()));
+            row.status = "ok";
+            report(row);
         }
         if text.is_empty() { return Err("No supported text in EPUB; check --lang".into()); }
         Ok(Self { text, id })
     }
+}
+
+/// Read-only diagnosis: no body text, no writes to the book or progress file.
+pub fn info(path: &Path, lang: Lang, directory: &Path) -> Result<(), String> {
+    println!("EPUB extraction report (language: {})", lang.name());
+    println!("Spine indices are 1-based; character offsets are 0-based, end exclusive.");
+    let mut reports = Vec::new();
+    let result = Book::scan(path, lang, |row| {
+        let (start, end, count) = match row.range {
+            Some((s, e)) => (s.to_string(), e.to_string(), e - s),
+            None => ("-".into(), "-".into(), 0),
+        };
+        println!("#{:03} {} id={:?} mime={:?} raw={} chars={} range={}..{} status={}",
+            row.index, row.path, row.resource, row.mime, row.raw_chars, count, start, end, row.status);
+        reports.push(row);
+    });
+    let book = result?;
+    let included = reports.iter().filter(|r| r.range.is_some()).count();
+    println!("Spine items: {} | Included: {} | Skipped: {} | Total chars: {}",
+        reports.len(), included, reports.len() - included, book.text.len());
+    let save = directory.join(format!("{}-{}.json", book.id, lang.name()));
+    let offset = load_position(&save, book.text.len())?;
+    let resume = skip_breaks(&book.text, offset);
+    let state = if save.exists() { "saved" } else { "no save file" };
+    println!("Progress ({state}): offset={offset} resume={resume} total={} ({:.2}%)",
+        book.text.len(), 100.0 * offset as f64 / book.text.len() as f64);
+    if let Some(row) = reports.iter().find(|r| r.range.is_some_and(|(s, e)| s <= resume && resume < e)) {
+        let (start, _) = row.range.expect("matched range");
+        println!("Resume spine item: #{} {} | offset within item: {}", row.index, row.path, resume - start);
+    } else if resume == book.text.len() {
+        println!("Resume: end of book");
+    }
+    let mut lines = 0;
+    let mut cursor = 0;
+    let mut resume_line = None;
+    while cursor < book.text.len() {
+        let end = line_end(&book.text, cursor, 56);
+        lines += 1;
+        if cursor <= resume && resume < end { resume_line = Some(lines); }
+        cursor = skip_breaks(&book.text, end);
+    }
+    println!("Practice lines at width 56: {lines} | Resume line: {}",
+        resume_line.map(|n| n.to_string()).unwrap_or_else(|| "-".into()));
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -712,6 +802,15 @@ mod tests {
         fs::write(original.join("OEBPS/b.xhtml"), "<html><body><p>First.</p></body></html>").unwrap();
         let book = Book::open(&original, Lang::En).unwrap();
         assert_eq!(book.text.iter().collect::<String>(), "First.\nSecond.");
+        let mut reports = Vec::new();
+        let diagnosed = Book::scan(&original, Lang::En, |row| reports.push(row)).unwrap();
+        assert_eq!(diagnosed.text, book.text);
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].index, 1);
+        assert_eq!(reports[0].range, Some((0, 6)));
+        assert_eq!(reports[1].range, Some((7, 14)));
+        assert_eq!(reports[0].status, "ok");
+        assert_eq!(reports[1].status, "ok");
         let id = book.id;
         let (bytes, _) = unpacked_epub(&original).unwrap();
         let archive = base.join("packed.epub");
