@@ -1,4 +1,5 @@
 mod app;
+mod book;
 mod corpus;
 mod hangul;
 mod layout;
@@ -50,6 +51,10 @@ struct Args {
     #[arg(long, value_enum, default_value = "en")]
     lang: LangArg,
 
+    /// Practice a local DRM-free EPUB instead of adaptive lessons
+    #[arg(long, value_name = "FILE")]
+    epub: Option<std::path::PathBuf>,
+
     /// Starting per-key target speed to unlock the next key (WPM; Korean shows it x5 as keystrokes
     /// per minute). Once every key passes, the passed target + 5 is saved and used instead
     #[arg(long, default_value_t = 30.0)]
@@ -91,6 +96,7 @@ fn run_app(args: Args) -> Result<(), String> {
             None => println!("Layouts folder:  (not found; pass a file path instead)"),
         }
         println!("Progress folder: {}", paths.profiles.display());
+        println!("EPUB progress:   {}", paths.profiles.join("books").display());
         println!("Corpus file:     {}", corpus::DEFAULT_CORPUS);
         return Ok(());
     }
@@ -110,6 +116,9 @@ fn run_app(args: Args) -> Result<(), String> {
         LangArg::En => Lang::En,
         LangArg::Ko => Lang::Ko,
     };
+    if let Some(path) = &args.epub {
+        return book::run(path, layout, lang, &paths.profiles.join("books"), args.reset);
+    }
     // 영어 말뭉치(corpus.bin): 시작 키와 언락 순서 계산에 씀.
     // 직접 지정한 파일은 꼭 있어야 하고, 기본 위치는 있을 때만 씀.
     let corpus: Option<Ngrams> = match lang {
