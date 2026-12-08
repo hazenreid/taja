@@ -273,6 +273,7 @@ struct BookApp {
     title: String,
     start: usize,
     end: usize,
+    previous: Option<(usize, usize)>,
     target: Target,
     lesson: Lesson,
     width: usize,
@@ -285,13 +286,18 @@ impl BookApp {
     fn new(book: Book, layout: Layout, lang: Lang, path: PathBuf, title: String, offset: usize) -> Self {
         Self {
             book, layout, lang, path, title, start: offset, end: offset,
+            previous: None,
             target: Target::default(), lesson: Lesson::new(""), width: 56,
             last_line: None, message: None, quit: false,
         }
     }
 
     fn start_line(&mut self, offset: usize) {
-        self.start = skip_breaks(&self.book.text, offset);
+        let next = skip_breaks(&self.book.text, offset);
+        if next > self.start && self.end > self.start && self.end <= next {
+            self.previous = Some((self.start, self.end));
+        }
+        self.start = next;
         self.end = line_end(&self.book.text, self.start, self.width);
         self.target = make_target(&self.book.text[self.start..self.end]);
         self.lesson = Lesson::new(&self.target.keys.iter().collect::<String>());
@@ -362,35 +368,70 @@ fn book_areas(area: Rect, practice_height: u16) -> [Rect; 4] {
 
 const MAX_BOOK_ROWS: usize = 3;
 
-/// Current lesson plus up to two upcoming lines. When resizing during a
-/// lesson, keep the cursor visible without changing the saved position.
+/// Recover the line before the current offset when resuming a saved book.
+/// Work from the preceding paragraph boundary, not from the beginning of the book.
+fn preceding_line(text: &[char], before: usize, width: usize) -> Option<(usize, usize)> {
+    let mut end = before.min(text.len());
+    while end > 0 && text[end - 1].is_whitespace() { end -= 1; }
+    if end == 0 { return None; }
+    let paragraph = text[..end].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+    let mut start = skip_breaks(&text[..end], paragraph);
+    let mut previous = None;
+    while start < end {
+        let stop = line_end(&text[..end], start, width);
+        previous = Some((start, stop));
+        start = skip_breaks(&text[..end], stop);
+    }
+    previous
+}
+
+/// Exactly one active visual row, with at most one previous and one next row.
+/// If a resize wraps the active lesson, keep the cursor's row visible.
 fn book_rows(app: &BookApp, width: usize, limit: usize) -> Vec<(usize, usize)> {
     let width = width.max(2);
-    let mut rows = Vec::new();
+    let mut active = Vec::new();
     let mut start = app.start;
     let mut used = 0;
     for i in app.start..app.end {
         let w = char_width(app.book.text[i]);
         if used + w > width && i > start {
-            rows.push((start, i));
+            active.push((start, i));
             start = i;
             used = 0;
         }
         used += w;
     }
-    if start < app.end { rows.push((start, app.end)); }
-    // The active unit may be a space or a partly typed Hangul syllable.
+    if start < app.end { active.push((start, app.end)); }
     let cursor = app.position();
-    let current = rows.iter().position(|&(s, e)| s <= cursor && cursor < e).unwrap_or(0);
-    if current >= limit {
-        rows.drain(..current);
+    let Some(current) = active.iter().position(|&(s, e)| s <= cursor && cursor < e) else {
+        return Vec::new();
+    };
+    let line_width = width.min(app.width);
+    let previous = if current > 0 {
+        Some(active[current - 1])
+    } else {
+        // Use the exact last completed lesson if it still fits. On resume or
+        // after narrowing, reconstruct its last visible row from the text.
+        app.previous.filter(|&(s, e)| {
+            app.book.text[s..e].iter().map(|&c| char_width(c)).sum::<usize>() <= line_width
+        }).or_else(|| preceding_line(&app.book.text, app.start, line_width))
+    };
+    let next = if current + 1 < active.len() {
+        Some(active[current + 1])
+    } else {
+        let start = skip_breaks(&app.book.text, app.end);
+        (start < app.book.text.len()).then(|| {
+            (start, line_end(&app.book.text, start, line_width))
+        })
+    };
+    let mut rows = Vec::new();
+    // Current row first in priority; previous second; next last.
+    if limit >= 2 {
+        if let Some(row) = previous { rows.push(row); }
     }
-    rows.truncate(limit);
-    let mut next = skip_breaks(&app.book.text, app.end);
-    while rows.len() < limit && next < app.book.text.len() {
-        let end = line_end(&app.book.text, next, width.min(app.width));
-        rows.push((next, end));
-        next = skip_breaks(&app.book.text, end);
+    rows.push(active[current]);
+    if rows.len() < limit {
+        if let Some(row) = next { rows.push(row); }
     }
     rows
 }
@@ -408,12 +449,18 @@ fn practice_lines(app: &BookApp, area: Rect) -> Vec<Line<'static>> {
     let pos = app.lesson.pos;
     let mut lines = Vec::new();
     for (start, end) in book_rows(app, width, limit) {
-        if start >= app.end {
+        if start < app.start || start >= app.end {
             let preview: String = app.book.text[start..end].iter().collect();
             lines.push(Line::styled(preview, Style::new().fg(Color::DarkGray)));
             continue;
         }
         let units = &app.target.units[start - app.start..end - app.start];
+        // In a narrowed window, wrapped rows before/after the cursor are context.
+        if !units.iter().any(|u| u.start <= pos && pos < u.end) {
+            let context: String = app.book.text[start..end].iter().collect();
+            lines.push(Line::styled(context, Style::new().fg(Color::DarkGray)));
+            continue;
+        }
         lines.push(Line::from(units.iter().map(|u| {
             let style = if u.end <= pos {
                 let wrong = app.lesson.had_error[u.start..u.end].iter().any(|&e| e);
@@ -540,18 +587,33 @@ mod tests {
 
 
     #[test]
-    fn book_shows_up_to_three_lines_and_fewer_on_short_terminals() {
+    fn book_shows_previous_current_next_in_priority_order() {
         let book = Book { text: "First line.\nSecond line.\nThird line.\nFourth line.".chars().collect(), id: "test".into() };
         let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
             PathBuf::new(), "Test".into(), 0);
         app.start_line(0);
-        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24), (25, 36)]);
-        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 30)).len(), 3);
-        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 13)).len(), 1);
+        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24)]);
         app.start_line(12);
+        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24), (25, 36)]);
+        assert_eq!(book_rows(&app, 56, 2), vec![(0, 11), (12, 24)]);
+        assert_eq!(book_rows(&app, 56, 1), vec![(12, 24)]);
+        for (height, expected) in [(30, 3), (14, 2), (13, 1)] {
+            assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, height)).len(), expected);
+        }
+        app.start_line(25);
         assert_eq!(book_rows(&app, 56, 3), vec![(12, 24), (25, 36), (37, 49)]);
         app.start_line(37);
-        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 30)).len(), 1);
+        assert_eq!(book_rows(&app, 56, 3), vec![(25, 36), (37, 49)]);
+    }
+
+    #[test]
+    fn previous_context_is_recovered_after_resume() {
+        let book = Book { text: "First line.\nSecond line.\nThird line.".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
+            PathBuf::new(), "Test".into(), 12);
+        app.start_line(12);
+        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24), (25, 36)]);
+        assert_eq!(preceding_line(&"one two three four".chars().collect::<Vec<_>>(), 14, 8), Some((8, 13)));
     }
 
     #[test]
