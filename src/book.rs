@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use ratatui::{DefaultTerminal, Frame};
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
@@ -360,40 +360,61 @@ fn book_areas(area: Rect, practice_height: u16) -> [Rect; 4] {
     })
 }
 
-/// Normal lines fit on one row. Reserve extra rows if the terminal is narrowed
-/// during an active lesson, without restarting that lesson.
-fn practice_height(app: &BookApp, width: u16) -> u16 {
-    let width = width.saturating_sub(2).max(2) as usize;
-    let mut offset = app.start;
-    let mut rows = 0u16;
-    while offset < app.end {
-        let end = line_end(&app.book.text[..app.end], offset, width);
-        offset = skip_breaks(&app.book.text[..app.end], end.max(offset + 1));
-        rows = rows.saturating_add(1);
+const MAX_BOOK_ROWS: usize = 3;
+
+/// Current lesson plus up to two upcoming lines. When resizing during a
+/// lesson, keep the cursor visible without changing the saved position.
+fn book_rows(app: &BookApp, width: usize, limit: usize) -> Vec<(usize, usize)> {
+    let width = width.max(2);
+    let mut rows = Vec::new();
+    let mut start = app.start;
+    let mut used = 0;
+    for i in app.start..app.end {
+        let w = char_width(app.book.text[i]);
+        if used + w > width && i > start {
+            rows.push((start, i));
+            start = i;
+            used = 0;
+        }
+        used += w;
     }
-    let rows = rows.max(1);
-    let rows = if app.lang == Lang::Ko && !app.done() { rows.saturating_mul(2) } else { rows };
-    rows.saturating_add(4) // borders and vertical padding
+    if start < app.end { rows.push((start, app.end)); }
+    // The active unit may be a space or a partly typed Hangul syllable.
+    let cursor = app.position();
+    let current = rows.iter().position(|&(s, e)| s <= cursor && cursor < e).unwrap_or(0);
+    if current >= limit {
+        rows.drain(..current);
+    }
+    rows.truncate(limit);
+    let mut next = skip_breaks(&app.book.text, app.end);
+    while rows.len() < limit && next < app.book.text.len() {
+        let end = line_end(&app.book.text, next, width.min(app.width));
+        rows.push((next, end));
+        next = skip_breaks(&app.book.text, end);
+    }
+    rows
 }
 
-fn draw(f: &mut Frame, app: &BookApp) {
-    let area = f.area();
-    let [header, practice, keyboard, footer] = book_areas(area, practice_height(app, area.width));
-    let keyboard_height = keyboard.height;
-    let percent = app.position() as f64 * 100.0 / app.book.text.len() as f64;
-    let live = app.lesson.wpm(Instant::now()).map(|w| app.speed(w)).unwrap_or_else(|| "-".into());
-    let last = app.last_line.map(|(w, a)| format!("  last {} · {:.0}%", app.speed(w), a * 100.0)).unwrap_or_default();
-    f.render_widget(Paragraph::new(vec![
-        Line::raw(format!(" taja · EPUB · {} · {}", app.layout.name, app.title)),
-        Line::raw(format!(" Book {percent:.1}% ({}/{})  now {live}{last}", app.position(), app.book.text.len())),
-    ]), header);
-
-    let mut lines = Vec::new();
+fn practice_lines(app: &BookApp, area: Rect) -> Vec<Line<'static>> {
     if app.done() {
-        lines.push(Line::styled("Book completed!", Style::new().fg(Color::Green)));
-    } else {
-        let pos = app.lesson.pos;
-        lines.push(Line::from(app.target.units.iter().map(|u| {
+        return vec![Line::styled("Book completed!", Style::new().fg(Color::Green))];
+    }
+    let korean = app.lang == Lang::Ko;
+    // Leave room for the header, keyboard, footer, and practice borders/padding.
+    // A short terminal shows fewer preview lines rather than hiding the keyboard.
+    let reserved = 12 + u16::from(korean);
+    let limit = (area.height.saturating_sub(reserved) as usize).clamp(1, MAX_BOOK_ROWS);
+    let width = area.width.saturating_sub(2) as usize;
+    let pos = app.lesson.pos;
+    let mut lines = Vec::new();
+    for (start, end) in book_rows(app, width, limit) {
+        if start >= app.end {
+            let preview: String = app.book.text[start..end].iter().collect();
+            lines.push(Line::styled(preview, Style::new().fg(Color::DarkGray)));
+            continue;
+        }
+        let units = &app.target.units[start - app.start..end - app.start];
+        lines.push(Line::from(units.iter().map(|u| {
             let style = if u.end <= pos {
                 let wrong = app.lesson.had_error[u.start..u.end].iter().any(|&e| e);
                 Style::new().fg(if wrong { Color::Red } else { Color::Green })
@@ -403,8 +424,8 @@ fn draw(f: &mut Frame, app: &BookApp) {
             } else { Style::new().fg(Color::White) };
             Span::styled(u.ch.to_string(), style)
         }).collect::<Vec<_>>()));
-        if app.lang == Lang::Ko {
-            lines.push(Line::from(app.target.units.iter().map(|u| {
+        if korean && units.iter().any(|u| u.start <= pos && pos < u.end) {
+            lines.push(Line::from(units.iter().map(|u| {
                 match app.target.typed_form(u, pos) {
                     Some(c) => Span::styled(c.to_string(), Style::new().fg(if pos < u.end { Color::Cyan } else { Color::DarkGray })),
                     None => Span::raw(" ".repeat(char_width(u.ch))),
@@ -412,8 +433,23 @@ fn draw(f: &mut Frame, app: &BookApp) {
             }).collect::<Vec<_>>()));
         }
     }
+    lines
+}
+
+fn draw(f: &mut Frame, app: &BookApp) {
+    let area = f.area();
+    let lines = practice_lines(app, area);
+    let [header, practice, keyboard, footer] = book_areas(area, lines.len() as u16 + 4);
+    let keyboard_height = keyboard.height;
+    let percent = app.position() as f64 * 100.0 / app.book.text.len() as f64;
+    let live = app.lesson.wpm(Instant::now()).map(|w| app.speed(w)).unwrap_or_else(|| "-".into());
+    let last = app.last_line.map(|(w, a)| format!("  last {} · {:.0}%", app.speed(w), a * 100.0)).unwrap_or_default();
+    f.render_widget(Paragraph::new(vec![
+        Line::raw(format!(" taja · EPUB · {} · {}", app.layout.name, app.title)),
+        Line::raw(format!(" Book {percent:.1}% ({}/{})  now {live}{last}", app.position(), app.book.text.len())),
+    ]), header);
+
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center)
-        .wrap(Wrap { trim: false })
         .block(Block::new().borders(Borders::ALL).padding(Padding::vertical(1)).title(" Practice ")), practice);
 
     if keyboard_height > 0 {
@@ -502,6 +538,21 @@ pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: boo
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn book_shows_up_to_three_lines_and_fewer_on_short_terminals() {
+        let book = Book { text: "First line.\nSecond line.\nThird line.\nFourth line.".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
+            PathBuf::new(), "Test".into(), 0);
+        app.start_line(0);
+        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24), (25, 36)]);
+        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 30)).len(), 3);
+        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 13)).len(), 1);
+        app.start_line(12);
+        assert_eq!(book_rows(&app, 56, 3), vec![(12, 24), (25, 36), (37, 49)]);
+        app.start_line(37);
+        assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 30)).len(), 1);
+    }
 
     #[test]
     fn book_hints_match_adaptive_practice() {
