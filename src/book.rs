@@ -51,7 +51,7 @@ fn html_text(html: &str) -> String {
         if let Some(e) = node.value().as_element() {
             if !excluded(e) && block(e.name()) { out.push('\n'); }
         } else if let Some(t) = node.value().as_text() {
-            out.push_str(t);
+            out.extend(t.chars().map(|c| if c.is_whitespace() { ' ' } else { c }));
         }
     }
     out
@@ -113,7 +113,7 @@ impl Book {
             doc.set_current_chapter(i);
             let Some((html, mime)) = doc.get_current_str() else {
                 // Non-text spine items (e.g. a cover image) need no transcription.
-                if doc.get_current_id().and_then(|id| doc.get_resource_mime(&id))
+                if doc.get_current_mime()
                     .is_some_and(|mime| !mime.contains("html")) { continue; }
                 return Err(format!("Cannot read EPUB chapter {} (possibly encrypted)", i + 1));
             };
