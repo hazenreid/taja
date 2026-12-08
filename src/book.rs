@@ -273,7 +273,7 @@ struct BookApp {
     title: String,
     start: usize,
     end: usize,
-    previous: Option<(usize, usize)>,
+    previous: Vec<(usize, usize)>,
     target: Target,
     lesson: Lesson,
     width: usize,
@@ -286,7 +286,7 @@ impl BookApp {
     fn new(book: Book, layout: Layout, lang: Lang, path: PathBuf, title: String, offset: usize) -> Self {
         Self {
             book, layout, lang, path, title, start: offset, end: offset,
-            previous: None,
+            previous: Vec::new(),
             target: Target::default(), lesson: Lesson::new(""), width: 56,
             last_line: None, message: None, quit: false,
         }
@@ -295,7 +295,10 @@ impl BookApp {
     fn start_line(&mut self, offset: usize) {
         let next = skip_breaks(&self.book.text, offset);
         if next > self.start && self.end > self.start && self.end <= next {
-            self.previous = Some((self.start, self.end));
+            self.previous.push((self.start, self.end));
+            if self.previous.len() > MAX_CONTEXT_ROWS {
+                self.previous.remove(0);
+            }
         }
         self.start = next;
         self.end = line_end(&self.book.text, self.start, self.width);
@@ -366,7 +369,8 @@ fn book_areas(area: Rect, practice_height: u16) -> [Rect; 4] {
     })
 }
 
-const MAX_BOOK_ROWS: usize = 3;
+const MAX_CONTEXT_ROWS: usize = 3;
+const MAX_BOOK_ROWS: usize = MAX_CONTEXT_ROWS * 2 + 1;
 
 /// Recover the line before the current offset when resuming a saved book.
 /// Work from the preceding paragraph boundary, not from the beginning of the book.
@@ -385,7 +389,7 @@ fn preceding_line(text: &[char], before: usize, width: usize) -> Option<(usize, 
     previous
 }
 
-/// Exactly one active visual row, with at most one previous and one next row.
+/// Exactly one active visual row, with at most three rows on either side.
 /// If a resize wraps the active lesson, keep the cursor's row visible.
 fn book_rows(app: &BookApp, width: usize, limit: usize) -> Vec<(usize, usize)> {
     let width = width.max(2);
@@ -407,31 +411,48 @@ fn book_rows(app: &BookApp, width: usize, limit: usize) -> Vec<(usize, usize)> {
         return Vec::new();
     };
     let line_width = width.min(app.width);
-    let previous = if current > 0 {
-        Some(active[current - 1])
-    } else {
-        // Use the exact last completed lesson if it still fits. On resume or
-        // after narrowing, reconstruct its last visible row from the text.
-        app.previous.filter(|&(s, e)| {
-            app.book.text[s..e].iter().map(|&c| char_width(c)).sum::<usize>() <= line_width
-        }).or_else(|| preceding_line(&app.book.text, app.start, line_width))
-    };
-    let next = if current + 1 < active.len() {
-        Some(active[current + 1])
-    } else {
-        let start = skip_breaks(&app.book.text, app.end);
-        (start < app.book.text.len()).then(|| {
-            (start, line_end(&app.book.text, start, line_width))
-        })
-    };
-    let mut rows = Vec::new();
-    // Current row first in priority; previous second; next last.
-    if limit >= 2 {
-        if let Some(row) = previous { rows.push(row); }
+    let limit = limit.clamp(1, MAX_BOOK_ROWS);
+    let previous_limit = (limit - 1).min(MAX_CONTEXT_ROWS);
+    let mut previous = Vec::new();
+    // Walk backwards from the cursor, retaining the nearest previous rows.
+    for &row in active[..current].iter().rev().take(previous_limit) {
+        previous.push(row);
     }
+    let mut before = previous.last().map_or(active[current].0, |r| r.0);
+    while previous.len() < previous_limit {
+        // Use exact completed lesson boundaries whenever they still fit.
+        // For a resumed book or a narrowed window, recover from the text.
+        let row = app.previous.iter().rev().copied().find(|&(s, e)| {
+            e <= before && e == {
+                let mut boundary = before;
+                while boundary > 0 && app.book.text[boundary - 1].is_whitespace() {
+                    boundary -= 1;
+                }
+                boundary
+            } && app.book.text[s..e].iter().map(|&c| char_width(c)).sum::<usize>() <= line_width
+        }).or_else(|| preceding_line(&app.book.text, before, line_width));
+        let Some(row) = row else { break; };
+        if row.0 >= before { break; }
+        previous.push(row);
+        before = row.0;
+    }
+    previous.reverse();
+    let mut rows = previous;
     rows.push(active[current]);
-    if rows.len() < limit {
-        if let Some(row) = next { rows.push(row); }
+    // Previous context has priority: as the terminal shrinks, remove the
+    // farthest upcoming rows first, then the farthest previous rows.
+    let next_limit = (limit - rows.len()).min(MAX_CONTEXT_ROWS);
+    let mut next_count = 0;
+    for &row in active[current + 1..].iter().take(next_limit) {
+        rows.push(row);
+        next_count += 1;
+    }
+    let mut next = skip_breaks(&app.book.text, app.end);
+    while next_count < next_limit && next < app.book.text.len() {
+        let end = line_end(&app.book.text, next, line_width);
+        rows.push((next, end));
+        next_count += 1;
+        next = skip_breaks(&app.book.text, end);
     }
     rows
 }
@@ -587,23 +608,24 @@ mod tests {
 
 
     #[test]
-    fn book_shows_previous_current_next_in_priority_order() {
-        let book = Book { text: "First line.\nSecond line.\nThird line.\nFourth line.".chars().collect(), id: "test".into() };
+    fn book_shows_three_previous_current_three_next_in_priority_order() {
+        let book = Book { text: "A\nB\nC\nD\nE\nF\nG\nH".chars().collect(), id: "test".into() };
         let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
             PathBuf::new(), "Test".into(), 0);
         app.start_line(0);
-        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24)]);
-        app.start_line(12);
-        assert_eq!(book_rows(&app, 56, 3), vec![(0, 11), (12, 24), (25, 36)]);
-        assert_eq!(book_rows(&app, 56, 2), vec![(0, 11), (12, 24)]);
-        assert_eq!(book_rows(&app, 56, 1), vec![(12, 24)]);
-        for (height, expected) in [(30, 3), (14, 2), (13, 1)] {
-            assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, height)).len(), expected);
+        assert_eq!(book_rows(&app, 56, 7), vec![(0, 1), (2, 3), (4, 5), (6, 7)]);
+        for offset in [2, 4, 6] { app.start_line(offset); }
+        let all = vec![(0, 1), (2, 3), (4, 5), (6, 7), (8, 9), (10, 11), (12, 13)];
+        assert_eq!(book_rows(&app, 56, 7), all);
+        for limit in 1..=7 {
+            let previous = (limit - 1).min(3);
+            let next = (limit - 1 - previous).min(3);
+            let expected = &all[3 - previous..4 + next];
+            assert_eq!(book_rows(&app, 56, limit).as_slice(), expected);
+            assert_eq!(practice_lines(&app, Rect::new(0, 0, 80, 12 + limit as u16)).len(), limit);
         }
-        app.start_line(25);
-        assert_eq!(book_rows(&app, 56, 3), vec![(12, 24), (25, 36), (37, 49)]);
-        app.start_line(37);
-        assert_eq!(book_rows(&app, 56, 3), vec![(25, 36), (37, 49)]);
+        for offset in [8, 10, 12, 14] { app.start_line(offset); }
+        assert_eq!(book_rows(&app, 56, 7), vec![(8, 9), (10, 11), (12, 13), (14, 15)]);
     }
 
     #[test]
