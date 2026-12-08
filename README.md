@@ -59,6 +59,7 @@ DRM 없는 로컬 EPUB의 본문을 책 순서대로 입력합니다. 일반 EPU
 taja --epub /path/to/book.epub
 taja --epub /path/to/book.epub --lang ko
 taja --epub /path/to/book.epub --reset
+taja --epub-info /path/to/book.epub      # 추출 및 진도 진단 (한글은 --lang ko)
 # 개발 중: cargo run --release -- --epub /path/to/book.epub
 ```
 
@@ -70,6 +71,7 @@ taja --epub /path/to/book.epub --reset
 - 일반 EPUB은 기존과 동일하게 파일 전체의 SHA-256 해시와 언어로 구분합니다. 압축이 풀린 EPUB은 내부 상대 경로와 파일 내용을 정렬하여 SHA-256으로 구분하며, Finder 메타데이터와 표준 `mimetype` 항목은 제외합니다. 이름이나 위치만 바뀌면 진도를 유지합니다. 내부 파일 변경 또는 압축 형식 변경은 다른 책으로 취급합니다.
 - EPUB 디렉터리는 메모리에서만 ZIP 형식으로 구성하여 읽습니다. 원본을 변경하거나 변환 파일을 생성하지 않습니다.
 - 진행 위치는 `taja --paths`의 EPUB progress 폴더에 JSON으로 저장합니다. 화면 폭과 배열이 바뀌어도 이어서 진행합니다.
+- `--epub-info FILE`: 연습과 동일한 추출기로 spine 순번, 내부 파일 경로, MIME, 정규화 전후 글자 수, 위치 범위, 건너뛴 사유 및 저장된 재개 위치를 출력합니다. 책 본문은 출력하지 않고 진도나 원본을 변경하지 않습니다. spine 순번은 책에 표시된 챕터 번호와 다를 수 있습니다.
 - 책 파일과 본문은 업로드하지 않으며 기존 배열 학습 진도와 별개입니다. `.gitignore`에서 EPUB 파일을 제외합니다.
 
 ## 레이아웃 파일
