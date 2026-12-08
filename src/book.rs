@@ -1,6 +1,6 @@
 //! Local EPUB transcription: no unlocks, no adaptive profile, no network access.
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,81 @@ const FORMAT_VERSION: u32 = 1;
 
 fn book_id(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+
+/// List only regular files, with ZIP-style paths relative to the EPUB root.
+/// Do not follow symlinks or read macOS Finder metadata.
+fn package_files(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("Cannot read EPUB directory: {e}"))? {
+        let entry = entry.map_err(|e| format!("Cannot read EPUB directory entry: {e}"))?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("EPUB contains a non-UTF-8 filename")?;
+        if name == ".DS_Store" || name.starts_with("._") || name == "__MACOSX" { continue; }
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| format!("Cannot inspect EPUB entry: {e}"))?;
+        if kind.is_symlink() { return Err("EPUB package contains a symbolic link".into()); }
+        if kind.is_dir() {
+            package_files(root, &path, files)?;
+        } else if kind.is_file() {
+            let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+            let parts = relative.iter().map(|part| {
+                part.to_str().filter(|s| !s.contains('\\')).ok_or("Invalid EPUB entry name")
+            }).collect::<Result<Vec<_>, _>>()?;
+            files.push((parts.join("/"), path));
+        } else {
+            return Err("EPUB package contains a special file".into());
+        }
+    }
+    Ok(())
+}
+
+/// Apple Books can store an EPUB as an expanded package. Build a standard
+/// ZIP in memory for the same parser as ordinary EPUBs. Never alter the book.
+/// The ID uses sorted relative filenames and bytes, not ZIP timestamps,
+/// absolute paths, Finder metadata, or directory iteration order.
+fn unpacked_epub(root: &Path) -> Result<(Vec<u8>, String), String> {
+    if !root.join("META-INF/container.xml").is_file() {
+        return Err("Not an EPUB directory: missing META-INF/container.xml".into());
+    }
+    let mut files = Vec::new();
+    package_files(root, root, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hash = Sha256::new();
+    hash.update(b"taja-unpacked-epub-v1\0");
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    // The EPUB mimetype entry must be first and stored without compression.
+    // Some expanded packages omit it; supply the standard value in memory.
+    zip.start_file("mimetype", options).map_err(|e| e.to_string())?;
+    zip.write_all(b"application/epub+zip").map_err(|e| e.to_string())?;
+    for (name, path) in files {
+        if name == "mimetype" { continue; }
+        let bytes = fs::read(&path).map_err(|e| format!("Cannot read EPUB entry {name}: {e}"))?;
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(&bytes);
+        zip.start_file(name, options).map_err(|e| e.to_string())?;
+        zip.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+    let bytes = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    Ok((bytes, format!("{:x}", hash.finalize())))
+}
+
+fn read_epub(path: &Path) -> Result<(Vec<u8>, String), String> {
+    let metadata = fs::metadata(path).map_err(|e| format!("Cannot read EPUB: {e}"))?;
+    if metadata.is_dir() {
+        unpacked_epub(path)
+    } else if metadata.is_file() {
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read EPUB: {e}"))?;
+        let id = book_id(&bytes); // preserve existing progress for ordinary EPUB files
+        Ok((bytes, id))
+    } else {
+        Err("EPUB path must be a file or an expanded EPUB directory".into())
+    }
 }
 
 /// Keep inline markup contiguous; mark block boundaries and omit non-reading elements.
@@ -104,8 +179,7 @@ struct Book {
 
 impl Book {
     fn open(path: &Path, lang: Lang) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|e| format!("Cannot read EPUB: {e}"))?;
-        let id = book_id(&bytes);
+        let (bytes, id) = read_epub(path)?;
         let mut doc = EpubDoc::from_reader(Cursor::new(bytes))
             .map_err(|e| format!("Invalid EPUB: {e:?}"))?;
         let mut text = Vec::new();
@@ -385,6 +459,47 @@ pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn unpacked_package_opens_and_has_stable_id() {
+        let base = std::env::temp_dir().join(format!("taja-unpacked-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let original = base.join("original.epub");
+        fs::create_dir_all(original.join("META-INF")).unwrap();
+        fs::create_dir_all(original.join("OEBPS")).unwrap();
+        fs::write(original.join("META-INF/container.xml"), r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#).unwrap();
+        fs::write(original.join("OEBPS/content.opf"), r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:identifier id="id">urn:test:book</dc:identifier><dc:title>Test</dc:title><dc:language>en</dc:language>
+</metadata><manifest>
+<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+<item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+</manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>"#).unwrap();
+        fs::write(original.join("OEBPS/a.xhtml"), "<html><body><p>Second.</p></body></html>").unwrap();
+        fs::write(original.join("OEBPS/b.xhtml"), "<html><body><p>First.</p></body></html>").unwrap();
+        let book = Book::open(&original, Lang::En).unwrap();
+        assert_eq!(book.text.iter().collect::<String>(), "First.\nSecond.");
+        let id = book.id;
+        let (bytes, _) = unpacked_epub(&original).unwrap();
+        let archive = base.join("packed.epub");
+        fs::write(&archive, &bytes).unwrap();
+        let packed = Book::open(&archive, Lang::En).unwrap();
+        assert_eq!(packed.text, book.text);
+        assert_eq!(packed.id, book_id(&bytes));
+        let renamed = base.join("renamed.epub");
+        fs::rename(&original, &renamed).unwrap();
+        fs::write(renamed.join(".DS_Store"), "ignored").unwrap();
+        assert_eq!(Book::open(&renamed, Lang::En).unwrap().id, id);
+        fs::write(renamed.join("OEBPS/a.xhtml"), "<html><body>Changed.</body></html>").unwrap();
+        assert_ne!(Book::open(&renamed, Lang::En).unwrap().id, id);
+        assert!(read_epub(&base).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn extracts_inline_text_and_omits_navigation() {
