@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::app::HINT_DELAY;
 use crate::hangul;
 use crate::layout::{COLS, Layout};
 use crate::lesson::{Lesson, Outcome};
@@ -314,6 +315,14 @@ impl BookApp {
         }
     }
 
+    fn tick(&mut self, now: Instant) {
+        self.lesson.mark_stuck(now, HINT_DELAY);
+    }
+
+    fn until_hint(&self, now: Instant) -> Option<Duration> {
+        self.lesson.hint_deadline(HINT_DELAY).map(|t| t.saturating_duration_since(now))
+    }
+
     fn type_char(&mut self, c: char, now: Instant) -> Result<(), String> {
         if self.done() { return Ok(()); }
         if hangul::is_hangul_input(c) {
@@ -409,7 +418,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
 
     if keyboard_height > 0 {
         // Same ortholinear keyboard layout as the trainer. No locked/mastered colors.
-        // A wrong input reveals a hint, but reading pauses do not count as mistakes.
+        // Match adaptive practice: a wrong key or a timed hesitation reveals the hint.
         let hint = app.lesson.is_blocked().then(|| app.lesson.current()).flatten();
         let mut rows = Vec::new();
         for (r, row) in app.layout.keys.iter().enumerate() {
@@ -435,7 +444,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
         let title = match hint {
             Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
             Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
-            _ => " Keyboard ".into(),
+            _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
         };
         f.render_widget(Paragraph::new(rows).alignment(Alignment::Center)
             .block(Block::new().borders(Borders::ALL).title(title)), keyboard);
@@ -446,16 +455,24 @@ fn draw(f: &mut Frame, app: &BookApp) {
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut BookApp) -> Result<(), String> {
     app.resize(terminal.size().map_err(|e| e.to_string())?.width);
+    const REDRAW: Duration = Duration::from_millis(250);
     while !app.quit {
+        let now = Instant::now();
+        app.tick(now);
         terminal.draw(|f| draw(f, app)).map_err(|e| e.to_string())?;
-        if !event::poll(Duration::from_millis(250)).map_err(|e| e.to_string())? { continue; }
+        let wait = app.until_hint(Instant::now()).map_or(REDRAW, |d| d.min(REDRAW));
+        if !event::poll(wait).map_err(|e| e.to_string())? { continue; }
         match event::read().map_err(|e| e.to_string())? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Esc => app.quit = true,
                     KeyCode::Char('c') if ctrl => app.quit = true,
-                    KeyCode::Char(c) if !ctrl => app.type_char(c, Instant::now())?,
+                    KeyCode::Char(c) if !ctrl => {
+                        let now = Instant::now();
+                        app.tick(now);
+                        app.type_char(c, now)?;
+                    }
                     _ => {}
                 }
             }
@@ -485,6 +502,30 @@ pub fn run(path: &Path, layout: Layout, lang: Lang, directory: &Path, reset: boo
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn book_hints_match_adaptive_practice() {
+        let book = Book { text: "ab cd".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::qwerty(), Lang::En,
+            PathBuf::new(), "Test".into(), 0);
+        app.start_line(0);
+        let now = Instant::now();
+        app.tick(now + Duration::from_secs(10));
+        assert!(!app.lesson.is_blocked()); // no hint before the first key
+        app.type_char('a', now).unwrap();
+        assert_eq!(app.until_hint(now), Some(HINT_DELAY));
+        app.tick(now + HINT_DELAY - Duration::from_millis(1));
+        assert!(!app.lesson.is_blocked());
+        app.tick(now + HINT_DELAY);
+        assert!(app.lesson.is_blocked());
+        assert_eq!(app.lesson.current(), Some('b'));
+        app.type_char('b', now + HINT_DELAY).unwrap();
+        assert_eq!(app.lesson.accuracy(), Some(0.5));
+        assert_eq!(app.lesson.current(), Some(' '));
+        assert_eq!(app.until_hint(now + HINT_DELAY), None);
+        app.tick(now + Duration::from_secs(10));
+        assert!(!app.lesson.is_blocked()); // spaces have no timed hint
+    }
 
     #[test]
     fn book_widgets_stay_together_on_tall_terminals() {
