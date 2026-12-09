@@ -7,6 +7,7 @@ mod lesson;
 mod progress;
 mod storage;
 mod target;
+mod trigram;
 mod ui;
 mod words;
 
@@ -76,7 +77,7 @@ struct Args {
     #[arg(long)]
     paths: bool,
 
-    /// Letter/trigram stats (corpus.bin) used to order English key unlocks
+    /// Letter/trigram stats (corpus.bin) for English key unlocks and pattern training
     /// [default: assets/corpus.bin in the taja source folder, if it exists]
     #[arg(long)]
     corpus: Option<String>,
@@ -216,7 +217,8 @@ fn run_app(args: Args) -> Result<(), String> {
         }
     };
 
-    let mut app = App::new(layout, words, profile, targets, save_path, message);
+    let ngrams = corpus.unwrap_or_else(|| Ngrams::from_words(&words));
+    let mut app = App::new_with_ngrams(layout, words, profile, targets, save_path, message, &ngrams);
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
     ratatui::restore();

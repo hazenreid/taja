@@ -203,14 +203,18 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let focus = app
-        .focus()
-        .map(|c| format!(" focus: {} ", app.label(c)))
-        .unwrap_or_default();
+    let focus = if app.profile.pattern_training {
+        let patterns: Vec<String> = app.focus_trigrams.iter()
+            .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
+            .collect();
+        format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
+    } else {
+        app.focus().map(|c| format!(" focus: {} ", app.label(c))).unwrap_or_default()
+    };
     let block = Block::new()
         .borders(Borders::ALL)
         .padding(Padding::vertical(1))
-        .title(" Practice ")
+        .title(if app.profile.pattern_training { " Trigram Practice " } else { " Practice " })
         .title_bottom(Line::from(focus).right_aligned());
     f.render_widget(
         Paragraph::new(text).alignment(Alignment::Center).block(block),
