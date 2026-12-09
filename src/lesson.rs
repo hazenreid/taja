@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::progress::Sample;
+use crate::trigram::TrigramSample;
 
 /// 이보다 오래 쉬고 친 키는 속도 측정에서 뺍니다.
 const PAUSE: Duration = Duration::from_millis(2000);
@@ -12,6 +13,7 @@ pub struct Lesson {
     pub pos: usize,
     /// 자리마다 틀린 적이 있는지.
     pub had_error: Vec<bool>,
+    intervals: Vec<Option<u32>>,
     started: Option<Instant>,
     last_hit: Option<Instant>,
     finished: Option<Instant>,
@@ -38,6 +40,7 @@ impl Lesson {
             text,
             pos: 0,
             had_error: vec![false; n],
+            intervals: vec![None; n],
             started: None,
             last_hit: None,
             finished: None,
@@ -104,6 +107,7 @@ impl Lesson {
             clean: !self.had_error[self.pos],
             word_start: prev == ' ',
         };
+        self.intervals[self.pos] = ms;
         self.last_hit = Some(now);
         self.pos += 1;
         if self.is_done() {
@@ -114,6 +118,19 @@ impl Lesson {
             prev,
             sample,
         }
+    }
+
+    /// 방금 완성한 단어 내부 트라이그램. 공백과 줄 경계는 포함하지 않습니다.
+    pub fn trigram_sample(&self) -> Option<(String, TrigramSample)> {
+        let start = self.pos.checked_sub(3)?;
+        let keys = &self.text[start..self.pos];
+        if keys.iter().any(|c| c.is_whitespace()) {
+            return None;
+        }
+        let ms = self.intervals[start + 1].zip(self.intervals[start + 2])
+            .map(|(a, b)| a + b);
+        let clean = !self.had_error[start..self.pos].iter().any(|&e| e);
+        Some((keys.iter().collect(), TrigramSample { ms, clean }))
     }
 
     /// 첫 키부터 지금(또는 끝난 시점)까지의 WPM.
@@ -227,6 +244,29 @@ mod tests {
         assert!(!l.mark_stuck(t0 + Duration::from_secs(10), delay));
         l.type_char(' ', t0 + Duration::from_secs(10));
         assert_eq!(l.hint_deadline(delay), Some(t0 + Duration::from_secs(10) + delay));
+    }
+
+    #[test]
+    fn trigram_uses_actual_intervals_and_never_crosses_spaces() {
+        let t = Instant::now();
+        let mut l = Lesson::new("the ing");
+        for (i, c) in "the ".chars().enumerate() {
+            l.type_char(c, t + Duration::from_millis(150 * i as u64));
+            if i == 2 {
+                let (keys, sample) = l.trigram_sample().unwrap();
+                assert_eq!(keys, "the");
+                assert_eq!(sample, TrigramSample { ms: Some(300), clean: true });
+            } else {
+                assert!(l.trigram_sample().is_none());
+            }
+        }
+        l.type_char('i', t + Duration::from_millis(600));
+        l.type_char('x', t + Duration::from_millis(700));
+        l.type_char('n', t + Duration::from_millis(750));
+        l.type_char('g', t + Duration::from_millis(900));
+        let (keys, sample) = l.trigram_sample().unwrap();
+        assert_eq!(keys, "ing");
+        assert_eq!(sample, TrigramSample { ms: Some(300), clean: false });
     }
 
     #[test]
