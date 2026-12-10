@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use crate::app::{App, HINT_DELAY};
 use crate::layout::COLS;
 use crate::progress::WordStarts;
+use crate::trigram::MASTERY_GOAL;
 use crate::words::{Lang, char_width, display_width};
 
 const BAR: usize = 8;
@@ -143,8 +144,16 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(format!(" {} · {}  ", app.layout.name, app.lang().name())),
-        Span::styled("keys ", dim),
-        Span::raw(format!("{}/{}  ", app.profile.unlocked, app.profile.order.len())),
+        if app.profile.pattern_training {
+            Span::styled("trigrams  ", dim)
+        } else {
+            Span::styled("keys ", dim)
+        },
+        Span::raw(if app.profile.pattern_training {
+            String::new()
+        } else {
+            format!("{}/{}  ", app.profile.unlocked, app.profile.order.len())
+        }),
         Span::styled("target ", dim),
         Span::raw(format!(
             "{} · {:.0}%  ",
@@ -277,6 +286,10 @@ fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: W
             .bg(Color::Magenta)
             .add_modifier(Modifier::BOLD);
     }
+    if app.profile.pattern_training {
+        // 패턴 학습에는 키별 숙련도 색상을 표시하지 않습니다. 힌트는 유지합니다.
+        return Style::new().fg(Color::White);
+    }
     if !app.profile.is_unlocked(ch) {
         return Style::new().fg(Color::DarkGray);
     }
@@ -288,6 +301,10 @@ fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: W
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
+    if app.profile.pattern_training {
+        draw_pattern_progress(f, app, area);
+        return;
+    }
     let inner_width = area.width.saturating_sub(2) as usize;
     let rows = area.height.saturating_sub(2) as usize;
     let per_row = (inner_width / ENTRY_WIDTH).max(1);
@@ -387,6 +404,59 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 
+/// 패턴 단계: 현재 집중 대상, 나머지 미숙달 패턴, 숙달 패턴 순서로 표시.
+fn draw_pattern_progress(f: &mut Frame, app: &App, area: Rect) {
+    let width = area.width.saturating_sub(2) as usize;
+    let rows = area.height.saturating_sub(2) as usize;
+    let mastery = app.pattern_mastery();
+    let dim = Style::new().fg(Color::DarkGray);
+    let mut lines = Vec::new();
+    let summary = format!("Mastery {:.1}% / {:.0}%", mastery * 100.0, MASTERY_GOAL * 100.0);
+    if rows > 0 {
+        lines.push(Line::styled(fit_width(&summary, width), Style::new().fg(
+            if mastery >= MASTERY_GOAL { Color::Green } else { Color::White }
+        )));
+    }
+    let mut patterns: Vec<&str> = app.pattern_keys().collect();
+    patterns.sort_by_key(|&k| {
+        if let Some(i) = app.focus_trigrams.iter().position(|s| s.as_str() == k) {
+            (0, i)
+        } else if app.profile.trigrams.get(k).is_some_and(|s| s.mastered(app.targets)) {
+            (2, 0)
+        } else {
+            (1, 0)
+        }
+    });
+    let unit = match app.lang() { Lang::En => "WPM", Lang::Ko => "KPM" };
+    let factor = match app.lang() { Lang::En => 1.0, Lang::Ko => 5.0 };
+    let room = rows.saturating_sub(1);
+    let shown = if patterns.len() > room { room.saturating_sub(1) } else { patterns.len() };
+    for &keys in patterns.iter().take(shown) {
+        let stats = app.profile.trigrams.get(keys);
+        let p = stats.map_or(0.0, |s| s.progress(app.targets));
+        let filled = (p * BAR as f64).floor() as usize;
+        let color = if p >= 1.0 { Color::Green }
+            else if app.focus_trigrams.iter().any(|s| s.as_str() == keys) { Color::Yellow }
+            else { Color::White };
+        let label = keys.chars().map(|c| app.label(c)).collect::<Vec<_>>().join("");
+        let padding = " ".repeat(7usize.saturating_sub(display_width(&label)));
+        let speed = stats.map(|s| format!("{:>4.0}", s.wpm() * factor)).unwrap_or_else(|| "   -".into());
+        let acc = stats.map(|s| format!("{:>3.0}%", s.accuracy() * 100.0)).unwrap_or_else(|| "   -".into());
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label}{padding}"), Style::new().fg(color)),
+            Span::styled("█".repeat(filled), Style::new().fg(color)),
+            Span::styled("░".repeat(BAR - filled), dim),
+            Span::raw(format!(" {speed} {acc}")),
+        ]));
+    }
+    if shown < patterns.len() && room > shown {
+        lines.push(Line::styled(fit_width(&format!("+{} patterns", patterns.len() - shown), width), dim));
+    }
+    let block = Block::new().borders(Borders::ALL)
+        .title(format!(" Trigram progress ({unit} · accuracy) "));
+    f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +490,18 @@ mod tests {
         };
         let path = std::env::temp_dir().join("taja-ui-test-never-saved.json");
         App::new(layout, words, profile, targets, path, None)
+    }
+
+    #[test]
+    fn pattern_stage_shows_trigram_progress_instead_of_key_progress() {
+        let mut app = app_with(26, 20);
+        app.profile.enter_pattern_training(app.targets.wpm);
+        app.regenerate();
+        let lines = screen(&app, 100, 40);
+        assert!(lines.iter().any(|l| l.contains("Trigram progress")));
+        assert!(lines.iter().any(|l| l.contains("Mastery")));
+        assert!(!lines.iter().any(|l| l.contains("Per-key progress")));
+        assert!(app.focus().is_none());
     }
 
     fn screen(app: &App, w: u16, h: u16) -> Vec<String> {

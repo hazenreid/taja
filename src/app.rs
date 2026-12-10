@@ -111,7 +111,15 @@ impl App {
     }
 
     pub fn focus(&self) -> Option<char> {
-        self.profile.focus(self.targets)
+        if self.profile.pattern_training {
+            None
+        } else {
+            self.profile.focus(self.targets)
+        }
+    }
+
+    pub fn pattern_keys(&self) -> impl Iterator<Item = &str> {
+        self.trainer.pattern_keys()
     }
 
     pub fn pattern_mastery(&self) -> f64 {
@@ -123,18 +131,17 @@ impl App {
         self.focus_trigrams.clear();
         if self.profile.pattern_training {
             self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
-            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, focus, self.line_width);
+            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, self.line_width);
             if !items.is_empty() {
                 return Target::from_items(&items);
             }
         }
         let keys = self.profile.unlocked_keys().to_vec();
-        let weak: Vec<([char; 2], f64)> = self
-            .profile
-            .weak_pairs
-            .iter()
-            .map(|w| (w.pair, w.score))
-            .collect();
+        let weak: Vec<([char; 2], f64)> = if self.profile.pattern_training {
+            Vec::new()
+        } else {
+            self.profile.weak_pairs.iter().map(|w| (w.pair, w.score)).collect()
+        };
         Target::from_items(&build_line(
             &mut self.rng,
             &self.words,
@@ -153,10 +160,10 @@ impl App {
     /// 최초 전체 키 통과 후에는 키를 다시 잠그지 않습니다.
     /// 패턴 단계에서는 빈도 가중 숙련도와 최근 혼합 연습 줄 성적도 확인합니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
-        if !self.all_passed() {
-            return None;
-        }
         if !self.profile.pattern_training {
+            if !self.all_passed() {
+                return None;
+            }
             self.profile.enter_pattern_training(self.targets.wpm);
             return Some("All keys passed! Trigram training started".into());
         }
@@ -232,12 +239,14 @@ impl App {
             self.message = None;
         }
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
-            self.profile.record(ch, sample);
+            if !self.profile.pattern_training {
+                self.profile.record(ch, sample);
+                // 키 학습 단계에서만 약한 바이그램을 갱신합니다.
+                self.profile.record_pair(prev, ch, sample.clean);
+            }
             if let Some((keys, trigram)) = self.lesson.trigram_sample() {
                 self.profile.record_trigram(keys, trigram);
             }
-            // 앞 키 → 이 키 연결이 약한지 기록 (틀렸으면 점수 올림, 한 번에 맞히면 깎음).
-            self.profile.record_pair(prev, ch, sample.clean);
             if self.lesson.is_done() {
                 self.finish_line(now);
             }
@@ -262,10 +271,12 @@ impl App {
             unlocked: self.profile.unlocked,
         });
 
-        self.message = self
-            .profile
-            .try_unlock(self.targets)
-            .map(|k| format!("New key unlocked: {}", self.describe_key(k)));
+        self.message = if self.profile.pattern_training {
+            None
+        } else {
+            self.profile.try_unlock(self.targets)
+                .map(|k| format!("New key unlocked: {}", self.describe_key(k)))
+        };
         if let Some(m) = self.raise_if_all_passed() {
             self.message = Some(m);
         }
@@ -436,7 +447,10 @@ mod tests {
         assert!(app.profile.pattern_training);
         assert_eq!(app.profile.unlocked, app.profile.order.len());
         assert!(app.raise_if_all_passed().is_none());
-        let patterns: Vec<String> = app.trainer.pattern_keys().map(str::to_owned).collect();
+        // 이전 키 통계가 새 목표를 통과하지 못해도 패턴 단계는 진행됩니다.
+        app.profile.stats.iter_mut().for_each(|s| *s = Default::default());
+        assert!(!app.all_passed());
+        let patterns: Vec<String> = app.pattern_keys().map(str::to_owned).collect();
         for keys in patterns {
             for _ in 0..30 {
                 app.profile.record_trigram(keys.clone(), crate::trigram::TrigramSample {
@@ -457,6 +471,28 @@ mod tests {
         assert!(loaded.pattern_training);
         assert_eq!(loaded.target_wpm, Some(30.0));
         assert_eq!(loaded.trigrams, app.profile.trigrams);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pattern_training_freezes_key_and_pair_stats() {
+        let (mut app, dir) = app_for(WordList::english(), "pattern-freeze");
+        app.profile.enter_pattern_training(app.targets.wpm);
+        app.profile.record_pair('t', 'h', false);
+        let keys_before = app.profile.stats.clone();
+        let pairs_before = app.profile.weak_pairs.clone();
+        app.start(Target::from_items(&[crate::words::line::Item {
+            text: "the".into(), keys: "the".into(), real: true,
+        }]));
+        let t = Instant::now();
+        app.type_char('t', t);
+        app.type_char('x', t + Duration::from_millis(100));
+        app.type_char('h', t + Duration::from_millis(200));
+        app.type_char('e', t + Duration::from_millis(400));
+        assert_eq!(app.profile.stats, keys_before);
+        assert_eq!(app.profile.weak_pairs, pairs_before);
+        assert!(app.profile.trigrams.contains_key("the"));
+        assert!(app.focus().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

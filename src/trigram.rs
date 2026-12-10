@@ -61,14 +61,14 @@ impl TrigramStats {
         24_000.0 / (sum / count as f64).max(2.0)
     }
 
-    fn progress(&self, t: Targets) -> f64 {
+    pub fn progress(&self, t: Targets) -> f64 {
         (self.wpm() / t.wpm)
             .min(self.accuracy() / t.accuracy)
             .min(self.timed_count() as f64 / MIN_SAMPLES as f64)
             .clamp(0.0, 1.0)
     }
 
-    fn mastered(&self, t: Targets) -> bool {
+    pub fn mastered(&self, t: Targets) -> bool {
         self.progress(t) >= 1.0
     }
 }
@@ -140,26 +140,21 @@ impl Trainer {
         ranked.into_iter().take(FOCUS_COUNT).map(|(p, _)| p.keys.clone()).collect()
     }
 
-    #[cfg(test)]
     pub fn pattern_keys(&self) -> impl Iterator<Item = &str> {
         self.patterns.iter().map(|p| p.keys.as_str())
     }
 
     /// 60% 확률로 취약 패턴 단어, 나머지는 사전 단어.
-    /// 일반 연습의 절반은 약한 개별 키를 포함시켜 드문 키도 계속 연습합니다.
     pub fn build_line(
         &self,
         rng: &mut impl Rng,
         words: &WordList,
         focus: &[String],
-        key_focus: Option<char>,
         max_width: usize,
     ) -> Vec<Item> {
         let pools: Vec<_> = focus.iter().filter_map(|k| {
             self.patterns.iter().find(|p| &p.keys == k).map(|p| p.words.as_slice())
         }).collect();
-        let key_words: Vec<_> = self.general.iter().copied()
-            .filter(|&i| key_focus.is_some_and(|c| words.words[i].uses(c))).collect();
         let mut used: HashMap<usize, usize> = HashMap::new();
         let mut last = None;
         let mut items = Vec::new();
@@ -176,8 +171,6 @@ impl Trainer {
             let choice = if !pools.is_empty() && rng.random_bool(FOCUS_SHARE) {
                 let i = rng.random_range(0..pools.len());
                 pick(rng, pools[i])
-            } else if !key_words.is_empty() && rng.random_bool(0.5) {
-                pick(rng, &key_words)
             } else {
                 None
             };
@@ -228,7 +221,7 @@ mod tests {
         assert_eq!(trainer.focus(&stats, t), vec!["ing".to_string()]);
         assert!((trainer.mastery(&stats, t) - 2.0 / 3.0).abs() < 1e-9);
         let mut rng = StdRng::seed_from_u64(4);
-        let line = trainer.build_line(&mut rng, &words, &["ing".to_string()], None, 40);
+        let line = trainer.build_line(&mut rng, &words, &["ing".to_string()], 40);
         assert!(!line.is_empty());
         assert!(line.iter().all(|w| w.real));
         assert!(line.iter().map(|w| display_width(&w.text)).sum::<usize>() + line.len() - 1 <= 40);
