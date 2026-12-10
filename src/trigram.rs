@@ -15,7 +15,7 @@ const MIN_SAMPLES: usize = 10;
 const CORE_LIMIT: usize = 200;
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.6;
-pub const MASTERY_GOAL: f64 = 0.95;
+pub const MASTERY_GOAL: f64 = 0.80;
 pub const LINE_WINDOW: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
