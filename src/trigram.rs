@@ -14,7 +14,7 @@ const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
 const CORE_LIMIT: usize = 200;
 const FOCUS_COUNT: usize = 3;
-const FOCUS_SHARE: f64 = 0.6;
+const FOCUS_SHARE: f64 = 0.9;
 pub const MASTERY_GOAL: f64 = 0.80;
 pub const LINE_WINDOW: usize = 5;
 
@@ -144,7 +144,7 @@ impl Trainer {
         self.patterns.iter().map(|p| p.keys.as_str())
     }
 
-    /// 60% 확률로 취약 패턴 단어, 나머지는 사전 단어.
+    /// 90% 확률로 취약 패턴 단어, 나머지는 사전 단어.
     pub fn build_line(
         &self,
         rng: &mut impl Rng,
