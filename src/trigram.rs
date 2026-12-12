@@ -12,7 +12,7 @@ use crate::words::{WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
-const CORE_LIMIT: usize = 200;
+const CORE_COVERAGE: f64 = 0.80;
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.9;
 pub const MASTERY_GOAL: f64 = 0.80;
@@ -85,7 +85,7 @@ pub struct Trainer {
 }
 
 impl Trainer {
-    /// 말뭉치 빈도 상위 200개 중 실제 사전 단어로 칠 수 있는 패턴만 사용.
+    /// 실제 사전 단어로 칠 수 있는 패턴 중 누적 빈도 80%를 덮는 최소 상위 집합.
     /// 공백 패턴은 새 학습 단계에서 제외하되 기존 언락 계획은 바꾸지 않습니다.
     pub fn new(words: &WordList, order: &[char], ngrams: &Ngrams) -> Self {
         let mask = mask_of(order.iter().copied());
@@ -113,7 +113,17 @@ impl Trainer {
             .filter(|(keys, _)| by_pattern.contains_key(keys))
             .collect();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        candidates.truncate(CORE_LIMIT);
+        let cutoff = candidates.iter().map(|(_, freq)| freq).sum::<f64>() * CORE_COVERAGE;
+        let mut covered = 0.0;
+        let mut count = 0;
+        for (_, frequency) in &candidates {
+            covered += *frequency;
+            count += 1;
+            if covered >= cutoff {
+                break;
+            }
+        }
+        candidates.truncate(count);
         let patterns = candidates.into_iter().map(|(keys, frequency)| {
             let words = by_pattern.remove(&keys).unwrap_or_default();
             Pattern { keys, frequency, words }
@@ -220,6 +230,31 @@ mod tests {
         assert_eq!(s.wpm(), 75.0);
         assert_eq!(s.accuracy(), 0.5);
         assert!(!s.mastered(Targets { wpm: 60.0, accuracy: 0.9 }));
+    }
+
+    #[test]
+    fn selects_smallest_frequency_prefix_covering_eighty_percent() {
+        let words = WordList::from_sources(Lang::En, &[("the ing and xyz", 1.0)]);
+        let ngrams = Ngrams { letters: HashMap::new(), trigrams: vec![
+            (['a', 'n', 'd'], 20.0), (['i', 'n', 'g'], 30.0),
+            (['t', 'h', 'e'], 50.0), ([' ', 't', 'h'], 1000.0),
+            (['x', 'y', 'z'], 1000.0), (['a', 'b', 'c'], 1000.0),
+        ]};
+        // Spaces, locked keys and patterns absent from the dictionary are excluded.
+        let order: Vec<_> = "theingadbc".chars().collect();
+        let trainer = Trainer::new(&words, &order, &ngrams);
+        assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
+
+        // Include the pattern that crosses the threshold, but no extra rare keys.
+        let ngrams = Ngrams { letters: HashMap::new(), trigrams: vec![
+            (['t', 'h', 'e'], 79.0), (['i', 'n', 'g'], 11.0),
+            (['a', 'n', 'd'], 10.0),
+        ]};
+        let trainer = Trainer::new(&words, &order, &ngrams);
+        assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
+
+        let empty = Trainer::new(&words, &[], &ngrams);
+        assert_eq!(empty.pattern_keys().count(), 0);
     }
 
     #[test]
