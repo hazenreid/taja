@@ -145,7 +145,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
         ),
         Span::raw(format!(" {} · {}  ", app.layout.name, app.lang().name())),
         if app.profile.pattern_training {
-            Span::styled("trigrams  ", dim)
+            Span::styled(format!("trigrams {}%  ", app.profile.pattern_coverage), dim)
         } else {
             Span::styled("keys ", dim)
         },

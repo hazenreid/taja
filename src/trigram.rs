@@ -12,7 +12,17 @@ use crate::words::{WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
-const CORE_COVERAGE: f64 = 0.80;
+pub const START_COVERAGE: u8 = 50;
+pub const MAX_COVERAGE: u8 = 80;
+pub const COVERAGE_STEP: u8 = 5;
+
+pub fn normalize_coverage(coverage: u8) -> u8 {
+    coverage.clamp(START_COVERAGE, MAX_COVERAGE)
+}
+
+pub fn next_coverage(coverage: u8) -> u8 {
+    normalize_coverage(coverage).saturating_add(COVERAGE_STEP).min(MAX_COVERAGE)
+}
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.9;
 pub const MASTERY_GOAL: f64 = 0.80;
@@ -81,11 +91,13 @@ struct Pattern {
 
 pub struct Trainer {
     patterns: Vec<Pattern>,
+    active_count: usize,
+    total_frequency: f64,
     general: Vec<usize>,
 }
 
 impl Trainer {
-    /// 실제 사전 단어로 칠 수 있는 패턴 중 누적 빈도 80%를 덮는 최소 상위 집합.
+    /// 실제 사전 단어로 칠 수 있는 패턴을 준비하고 시작 누적 빈도 범위를 선택.
     /// 공백 패턴은 새 학습 단계에서 제외하되 기존 언락 계획은 바꾸지 않습니다.
     pub fn new(words: &WordList, order: &[char], ngrams: &Ngrams) -> Self {
         let mask = mask_of(order.iter().copied());
@@ -113,41 +125,51 @@ impl Trainer {
             .filter(|(keys, _)| by_pattern.contains_key(keys))
             .collect();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let cutoff = candidates.iter().map(|(_, freq)| freq).sum::<f64>() * CORE_COVERAGE;
-        let mut covered = 0.0;
-        let mut count = 0;
-        for (_, frequency) in &candidates {
-            covered += *frequency;
-            count += 1;
-            if covered >= cutoff {
-                break;
-            }
-        }
-        candidates.truncate(count);
+        let total_frequency = candidates.iter().map(|(_, freq)| freq).sum::<f64>();
         let patterns = candidates.into_iter().map(|(keys, frequency)| {
             let words = by_pattern.remove(&keys).unwrap_or_default();
             Pattern { keys, frequency, words }
         }).collect();
-        Self { patterns, general }
+        let mut trainer = Self { patterns, active_count: 0, total_frequency, general };
+        trainer.set_coverage(START_COVERAGE);
+        trainer
+    }
+
+    /// 동일한 빈도순 목록의 앞부분만 확장하므로 기존 패턴을 잃지 않습니다.
+    pub fn set_coverage(&mut self, coverage: u8) {
+        let cutoff = self.total_frequency * f64::from(normalize_coverage(coverage)) / 100.0;
+        let mut covered = 0.0;
+        self.active_count = 0;
+        for p in &self.patterns {
+            covered += p.frequency;
+            self.active_count += 1;
+            if covered >= cutoff {
+                break;
+            }
+        }
+    }
+
+    fn active_patterns(&self) -> &[Pattern] {
+        &self.patterns[..self.active_count]
     }
 
     pub fn mastery(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> f64 {
-        let total: f64 = self.patterns.iter().map(|p| p.frequency).sum();
+        let total: f64 = self.active_patterns().iter().map(|p| p.frequency).sum();
         if total == 0.0 {
             return 1.0;
         }
-        self.patterns.iter()
+        self.active_patterns().iter()
             .filter(|p| stats.get(&p.keys).is_some_and(|s| s.mastered(t)))
             .map(|p| p.frequency).sum::<f64>() / total
     }
 
     /// 이미 숙달한 패턴은 다시 미달하더라도 최초 순회에서는 건너뜁니다.
     pub fn initial_progress(&self, completed: &BTreeSet<String>) -> (usize, usize) {
-        (self.patterns.iter().filter(|p| completed.contains(&p.keys)).count(), self.patterns.len())
+        (self.active_patterns().iter().filter(|p| completed.contains(&p.keys)).count(), self.active_count)
     }
 
     pub fn refresh_initial(&self, completed: &mut BTreeSet<String>, stats: &HashMap<String, TrigramStats>, t: Targets) {
-        for p in &self.patterns {
+        for p in self.active_patterns() {
             if !completed.contains(&p.keys) && stats.get(&p.keys).is_some_and(|s| s.mastered(t)) {
                 completed.insert(p.keys.clone());
             }
@@ -156,14 +178,14 @@ impl Trainer {
 
     pub fn training_focus(&self, completed: &BTreeSet<String>, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
         // patterns는 이미 말뭉치 빈도 내림차순으로 정렬되어 있습니다.
-        if let Some(p) = self.patterns.iter().find(|p| !completed.contains(&p.keys)) {
+        if let Some(p) = self.active_patterns().iter().find(|p| !completed.contains(&p.keys)) {
             return vec![p.keys.clone()];
         }
         self.focus(stats, t)
     }
 
     pub fn focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
-        let mut ranked: Vec<_> = self.patterns.iter().filter_map(|p| {
+        let mut ranked: Vec<_> = self.active_patterns().iter().filter_map(|p| {
             let deficit = 1.0 - stats.get(&p.keys).map_or(0.0, |s| s.progress(t));
             (deficit > 0.0).then_some((p, p.frequency.sqrt() * deficit))
         }).collect();
@@ -172,7 +194,7 @@ impl Trainer {
     }
 
     pub fn pattern_keys(&self) -> impl Iterator<Item = &str> {
-        self.patterns.iter().map(|p| p.keys.as_str())
+        self.active_patterns().iter().map(|p| p.keys.as_str())
     }
 
     /// 90% 확률로 취약 패턴 단어, 나머지는 사전 단어.
@@ -184,7 +206,7 @@ impl Trainer {
         max_width: usize,
     ) -> Vec<Item> {
         let pools: Vec<_> = focus.iter().filter_map(|k| {
-            self.patterns.iter().find(|p| &p.keys == k).map(|p| p.words.as_slice())
+            self.active_patterns().iter().find(|p| &p.keys == k).map(|p| p.words.as_slice())
         }).collect();
         let mut used: HashMap<usize, usize> = HashMap::new();
         let mut last = None;
@@ -242,15 +264,22 @@ mod tests {
         ]};
         // Spaces, locked keys and patterns absent from the dictionary are excluded.
         let order: Vec<_> = "theingadbc".chars().collect();
-        let trainer = Trainer::new(&words, &order, &ngrams);
+        let mut trainer = Trainer::new(&words, &order, &ngrams);
+        assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the"]);
+        trainer.set_coverage(55);
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
+        trainer.set_coverage(MAX_COVERAGE);
+        assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
+        assert_eq!(next_coverage(75), 80);
+        assert_eq!(next_coverage(80), 80);
 
         // Include the pattern that crosses the threshold, but no extra rare keys.
         let ngrams = Ngrams { letters: HashMap::new(), trigrams: vec![
             (['t', 'h', 'e'], 79.0), (['i', 'n', 'g'], 11.0),
             (['a', 'n', 'd'], 10.0),
         ]};
-        let trainer = Trainer::new(&words, &order, &ngrams);
+        let mut trainer = Trainer::new(&words, &order, &ngrams);
+        trainer.set_coverage(MAX_COVERAGE);
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
 
         let empty = Trainer::new(&words, &[], &ngrams);
@@ -263,7 +292,8 @@ mod tests {
         let ngrams = Ngrams { letters: HashMap::new(), trigrams: vec![
             (['i', 'n', 'g'], 50.0), (['t', 'h', 'e'], 100.0),
         ]};
-        let trainer = Trainer::new(&words, &"theoringb".chars().collect::<Vec<_>>(), &ngrams);
+        let mut trainer = Trainer::new(&words, &"theoringb".chars().collect::<Vec<_>>(), &ngrams);
+        trainer.set_coverage(MAX_COVERAGE);
         let t = Targets { wpm: 60.0, accuracy: 0.9 };
         let mut stats = HashMap::new();
         let mut completed = BTreeSet::new();
@@ -298,7 +328,8 @@ mod tests {
             ([' ', 't', 'h'], 1000.0), (['t', 'h', 'e'], 100.0),
             (['i', 'n', 'g'], 50.0), (['x', 'y', 'z'], 500.0),
         ]};
-        let trainer = Trainer::new(&words, &"theoringb".chars().collect::<Vec<_>>(), &ngrams);
+        let mut trainer = Trainer::new(&words, &"theoringb".chars().collect::<Vec<_>>(), &ngrams);
+        trainer.set_coverage(MAX_COVERAGE);
         let t = Targets { wpm: 60.0, accuracy: 0.9 };
         let mut stats = HashMap::new();
         assert_eq!(trainer.focus(&stats, t), vec!["the".to_string(), "ing".to_string()]);

@@ -1,7 +1,7 @@
 //! 키별 속도/정확도 기록과 언락 판정.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use crate::trigram::{LINE_WINDOW, TrigramSample, TrigramStats};
+use crate::trigram::{LINE_WINDOW, START_COVERAGE, TrigramSample, TrigramStats};
 
 use serde::{Deserialize, Serialize};
 
@@ -201,6 +201,9 @@ pub struct Profile {
     /// 최초 빈도순 연습에서 한 번이라도 숙달한 핵심 패턴 (목표 상승 후에도 유지).
     #[serde(default)]
     pub initial_trigrams: BTreeSet<String>,
+    /// 현재 핵심 트라이그램의 누적 빈도 목표 (%).
+    #[serde(default = "default_pattern_coverage")]
+    pub pattern_coverage: u8,
     #[serde(default)]
     pub pattern_lines: VecDeque<[f64; 2]>,
     /// 시작 키 개수 (`order`의 앞부분). 이전 진도 파일과 호환됩니다.
@@ -223,6 +226,10 @@ pub struct WeakPair {
     pub score: f64,
 }
 
+fn default_pattern_coverage() -> u8 {
+    START_COVERAGE
+}
+
 impl Profile {
     pub fn new(layout: &Layout, plan: &Plan) -> Self {
         Profile {
@@ -235,6 +242,7 @@ impl Profile {
             pattern_training: false,
             trigrams: HashMap::new(),
             initial_trigrams: BTreeSet::new(),
+            pattern_coverage: START_COVERAGE,
             pattern_lines: VecDeque::new(),
             start_len: plan.start_len,
             target_wpm: None,
