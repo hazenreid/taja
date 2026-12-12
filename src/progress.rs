@@ -1,6 +1,6 @@
 //! 키별 속도/정확도 기록과 언락 판정.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use crate::trigram::{LINE_WINDOW, TrigramSample, TrigramStats};
 
 use serde::{Deserialize, Serialize};
@@ -198,6 +198,9 @@ pub struct Profile {
     pub pattern_training: bool,
     #[serde(default)]
     pub trigrams: HashMap<String, TrigramStats>,
+    /// 최초 빈도순 연습에서 한 번이라도 숙달한 핵심 패턴 (목표 상승 후에도 유지).
+    #[serde(default)]
+    pub initial_trigrams: BTreeSet<String>,
     #[serde(default)]
     pub pattern_lines: VecDeque<[f64; 2]>,
     /// 시작 키 개수 (`order`의 앞부분). 이전 진도 파일과 호환됩니다.
@@ -231,6 +234,7 @@ impl Profile {
             weak_pairs: Vec::new(),
             pattern_training: false,
             trigrams: HashMap::new(),
+            initial_trigrams: BTreeSet::new(),
             pattern_lines: VecDeque::new(),
             start_len: plan.start_len,
             target_wpm: None,

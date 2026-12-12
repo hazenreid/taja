@@ -411,10 +411,16 @@ fn draw_pattern_progress(f: &mut Frame, app: &App, area: Rect) {
     let mastery = app.pattern_mastery();
     let dim = Style::new().fg(Color::DarkGray);
     let mut lines = Vec::new();
-    let summary = format!("Mastery {:.1}% / {:.0}%", mastery * 100.0, MASTERY_GOAL * 100.0);
+    let (completed, total) = app.initial_pattern_progress();
+    let initial = completed < total;
+    let summary = if initial {
+        format!("Mastery {completed}/{total} (initial)")
+    } else {
+        format!("Mastery {:.1}% / {:.0}%", mastery * 100.0, MASTERY_GOAL * 100.0)
+    };
     if rows > 0 {
         lines.push(Line::styled(fit_width(&summary, width), Style::new().fg(
-            if mastery >= MASTERY_GOAL { Color::Green } else { Color::White }
+            if !initial && mastery >= MASTERY_GOAL { Color::Green } else { Color::White }
         )));
     }
     let mut patterns: Vec<&str> = app.pattern_keys().collect();

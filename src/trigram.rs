@@ -1,5 +1,5 @@
 //! 단어 내부의 트라이그램 숙련도와 빈도 기반 집중 연습.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -131,6 +131,27 @@ impl Trainer {
             .map(|p| p.frequency).sum::<f64>() / total
     }
 
+    /// 이미 숙달한 패턴은 다시 미달하더라도 최초 순회에서는 건너뜁니다.
+    pub fn initial_progress(&self, completed: &BTreeSet<String>) -> (usize, usize) {
+        (self.patterns.iter().filter(|p| completed.contains(&p.keys)).count(), self.patterns.len())
+    }
+
+    pub fn refresh_initial(&self, completed: &mut BTreeSet<String>, stats: &HashMap<String, TrigramStats>, t: Targets) {
+        for p in &self.patterns {
+            if !completed.contains(&p.keys) && stats.get(&p.keys).is_some_and(|s| s.mastered(t)) {
+                completed.insert(p.keys.clone());
+            }
+        }
+    }
+
+    pub fn training_focus(&self, completed: &BTreeSet<String>, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
+        // patterns는 이미 말뭉치 빈도 내림차순으로 정렬되어 있습니다.
+        if let Some(p) = self.patterns.iter().find(|p| !completed.contains(&p.keys)) {
+            return vec![p.keys.clone()];
+        }
+        self.focus(stats, t)
+    }
+
     pub fn focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
         let mut ranked: Vec<_> = self.patterns.iter().filter_map(|p| {
             let deficit = 1.0 - stats.get(&p.keys).map_or(0.0, |s| s.progress(t));
@@ -199,6 +220,40 @@ mod tests {
         assert_eq!(s.wpm(), 75.0);
         assert_eq!(s.accuracy(), 0.5);
         assert!(!s.mastered(Targets { wpm: 60.0, accuracy: 0.9 }));
+    }
+
+    #[test]
+    fn initial_training_follows_frequency_then_switches_to_adaptive() {
+        let words = WordList::from_sources(Lang::En, &[("the other their thing bring", 1.0)]);
+        let ngrams = Ngrams { letters: HashMap::new(), trigrams: vec![
+            (['i', 'n', 'g'], 50.0), (['t', 'h', 'e'], 100.0),
+        ]};
+        let trainer = Trainer::new(&words, &"theoringb".chars().collect::<Vec<_>>(), &ngrams);
+        let t = Targets { wpm: 60.0, accuracy: 0.9 };
+        let mut stats = HashMap::new();
+        let mut completed = BTreeSet::new();
+        let mut almost = TrigramStats::default();
+        for _ in 0..MIN_SAMPLES - 1 {
+            almost.record(TrigramSample { ms: Some(300), clean: true });
+        }
+        stats.insert("the".into(), almost);
+        trainer.refresh_initial(&mut completed, &stats, t);
+        assert_eq!(trainer.training_focus(&completed, &stats, t), vec!["the".to_string()]);
+        stats.get_mut("the").unwrap().record(TrigramSample { ms: Some(300), clean: true });
+        trainer.refresh_initial(&mut completed, &stats, t);
+        assert_eq!(trainer.initial_progress(&completed), (1, 2));
+        // A previously passed pattern becoming weak must not interrupt the first pass.
+        stats.remove("the");
+        assert_eq!(trainer.training_focus(&completed, &stats, t), vec!["ing".to_string()]);
+        let mut mastered = TrigramStats::default();
+        for _ in 0..MIN_SAMPLES {
+            mastered.record(TrigramSample { ms: Some(300), clean: true });
+        }
+        stats.insert("ing".into(), mastered);
+        trainer.refresh_initial(&mut completed, &stats, t);
+        assert_eq!(trainer.initial_progress(&completed), (2, 2));
+        assert_eq!(trainer.training_focus(&completed, &stats, t), trainer.focus(&stats, t));
+        assert_eq!(trainer.training_focus(&completed, &stats, t), vec!["the".to_string()]);
     }
 
     #[test]

@@ -126,11 +126,20 @@ impl App {
         self.trainer.mastery(&self.profile.trigrams, self.targets)
     }
 
+    pub fn initial_pattern_progress(&self) -> (usize, usize) {
+        self.trainer.initial_progress(&self.profile.initial_trigrams)
+    }
+
+    fn refresh_initial_patterns(&mut self) {
+        self.trainer.refresh_initial(&mut self.profile.initial_trigrams, &self.profile.trigrams, self.targets);
+    }
+
     fn make_line(&mut self) -> Target {
         let focus = self.focus();
         self.focus_trigrams.clear();
         if self.profile.pattern_training {
-            self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
+            self.refresh_initial_patterns();
+            self.focus_trigrams = self.trainer.training_focus(&self.profile.initial_trigrams, &self.profile.trigrams, self.targets);
             let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, self.line_width);
             if !items.is_empty() {
                 return Target::from_items(&items);
@@ -167,7 +176,10 @@ impl App {
             self.profile.enter_pattern_training(self.targets.wpm);
             return Some("All keys passed! Trigram training started".into());
         }
-        if self.targets.wpm >= MAX_TARGET_WPM
+        self.refresh_initial_patterns();
+        let (completed, total) = self.initial_pattern_progress();
+        if completed < total
+            || self.targets.wpm >= MAX_TARGET_WPM
             || self.pattern_mastery() < MASTERY_GOAL
             || !self.profile.pattern_lines_pass(self.targets)
         {
@@ -245,7 +257,14 @@ impl App {
                 self.profile.record_pair(prev, ch, sample.clean);
             }
             if let Some((keys, trigram)) = self.lesson.trigram_sample() {
-                self.profile.record_trigram(keys, trigram);
+                self.profile.record_trigram(keys.clone(), trigram);
+                if self.profile.pattern_training
+                    && !self.profile.initial_trigrams.contains(&keys)
+                    && self.profile.trigrams.get(&keys).is_some_and(|s| s.mastered(self.targets))
+                    && self.trainer.pattern_keys().any(|k| k == keys.as_str())
+                {
+                    self.profile.initial_trigrams.insert(keys);
+                }
             }
             if self.lesson.is_done() {
                 self.finish_line(now);
@@ -471,6 +490,40 @@ mod tests {
         assert!(loaded.pattern_training);
         assert_eq!(loaded.target_wpm, Some(30.0));
         assert_eq!(loaded.trigrams, app.profile.trigrams);
+        assert_eq!(loaded.initial_trigrams, app.profile.initial_trigrams);
+        let (completed, total) = app.initial_pattern_progress();
+        assert_eq!(completed, total);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn initial_pattern_pass_blocks_early_speed_raise() {
+        let (mut app, dir) = app_for(WordList::english(), "initial-pattern-pass");
+        app.profile.enter_pattern_training(app.targets.wpm);
+        let patterns: Vec<String> = app.pattern_keys().map(str::to_owned).collect();
+        assert!(patterns.len() > 1);
+        for keys in &patterns[..patterns.len() - 1] {
+            for _ in 0..30 {
+                app.profile.record_trigram(keys.clone(), crate::trigram::TrigramSample {
+                    ms: Some(200), clean: true,
+                });
+            }
+        }
+        for _ in 0..crate::trigram::LINE_WINDOW {
+            app.profile.record_pattern_line(60.0, 1.0);
+        }
+        assert!(app.pattern_mastery() >= MASTERY_GOAL);
+        assert!(app.raise_if_all_passed().is_none());
+        app.regenerate();
+        assert_eq!(app.focus_trigrams, vec![patterns.last().unwrap().clone()]);
+        for _ in 0..30 {
+            app.profile.record_trigram(patterns.last().unwrap().clone(), crate::trigram::TrigramSample {
+                ms: Some(200), clean: true,
+            });
+        }
+        assert!(app.raise_if_all_passed().is_some());
+        let (completed, total) = app.initial_pattern_progress();
+        assert_eq!(completed, total);
         let _ = std::fs::remove_dir_all(dir);
     }
 
