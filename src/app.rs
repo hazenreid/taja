@@ -496,13 +496,13 @@ mod tests {
         assert_eq!(loaded.target_wpm, Some(30.0));
         assert_eq!(loaded.trigrams, app.profile.trigrams);
         assert_eq!(loaded.initial_trigrams, app.profile.initial_trigrams);
-        assert_eq!(loaded.pattern_coverage, 55);
+        assert_eq!(loaded.pattern_coverage, 35);
         let (completed, total) = app.initial_pattern_progress();
         assert_eq!(completed, app.profile.initial_trigrams.len());
         assert!(total >= completed);
         let resumed = App::new(app.layout, WordList::english(), loaded, app.targets, app.save_path.clone(), None);
         assert_eq!(resumed.initial_pattern_progress(), (completed, total));
-        assert_eq!(resumed.profile.pattern_coverage, 55);
+        assert_eq!(resumed.profile.pattern_coverage, 35);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -532,7 +532,7 @@ mod tests {
             });
         }
         assert!(app.raise_if_all_passed().is_some());
-        assert_eq!(app.profile.pattern_coverage, 55);
+        assert_eq!(app.profile.pattern_coverage, 35);
         assert!(patterns.iter().all(|k| app.profile.initial_trigrams.contains(k)));
         assert!(app.pattern_keys().count() >= patterns.len());
         let _ = std::fs::remove_dir_all(dir);

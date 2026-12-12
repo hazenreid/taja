@@ -12,7 +12,7 @@ use crate::words::{WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
-pub const START_COVERAGE: u8 = 50;
+pub const START_COVERAGE: u8 = 30;
 pub const MAX_COVERAGE: u8 = 80;
 pub const COVERAGE_STEP: u8 = 5;
 
@@ -270,6 +270,8 @@ mod tests {
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
         trainer.set_coverage(MAX_COVERAGE);
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
+        assert_eq!(normalize_coverage(0), 30);
+        assert_eq!(next_coverage(START_COVERAGE), 35);
         assert_eq!(next_coverage(75), 80);
         assert_eq!(next_coverage(80), 80);
 
