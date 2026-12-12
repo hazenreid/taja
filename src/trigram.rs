@@ -1,5 +1,5 @@
 //! 단어 내부의 트라이그램 숙련도와 빈도 기반 집중 연습.
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,7 @@ pub struct Trainer {
     patterns: Vec<Pattern>,
     active_count: usize,
     total_frequency: f64,
+    tracked_keys: HashSet<String>,
     general: Vec<usize>,
 }
 
@@ -130,7 +131,13 @@ impl Trainer {
             let words = by_pattern.remove(&keys).unwrap_or_default();
             Pattern { keys, frequency, words }
         }).collect();
-        let mut trainer = Self { patterns, active_count: 0, total_frequency, general };
+        let mut trainer = Self {
+            patterns, active_count: 0, total_frequency, tracked_keys: HashSet::new(), general,
+        };
+        // 최대 범위 밖의 패턴은 학습 및 통계 대상에서 제외합니다.
+        trainer.set_coverage(MAX_COVERAGE);
+        trainer.patterns.truncate(trainer.active_count);
+        trainer.tracked_keys = trainer.patterns.iter().map(|p| p.keys.clone()).collect();
         trainer.set_coverage(START_COVERAGE);
         trainer
     }
@@ -147,6 +154,11 @@ impl Trainer {
                 break;
             }
         }
+    }
+
+    /// 현재 범위와 관계없이 최대 누적 빈도 범위에 포함되는 패턴인지.
+    pub fn tracks(&self, keys: &str) -> bool {
+        self.tracked_keys.contains(keys)
     }
 
     fn active_patterns(&self) -> &[Pattern] {
@@ -266,6 +278,11 @@ mod tests {
         let order: Vec<_> = "theingadbc".chars().collect();
         let mut trainer = Trainer::new(&words, &order, &ngrams);
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the"]);
+        assert!(trainer.tracks("the"));
+        assert!(trainer.tracks("ing")); // Not active yet, but already tracked.
+        assert!(!trainer.tracks("and"));
+        assert!(!trainer.tracks("xyz"));
+        assert!(!trainer.tracks(" th"));
         trainer.set_coverage(55);
         assert_eq!(trainer.pattern_keys().collect::<Vec<_>>(), vec!["the", "ing"]);
         trainer.set_coverage(MAX_COVERAGE);

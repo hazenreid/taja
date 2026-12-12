@@ -84,6 +84,9 @@ impl App {
         profile.pattern_coverage = normalize_coverage(profile.pattern_coverage);
         let mut trainer = Trainer::new(&words, &profile.order, ngrams);
         trainer.set_coverage(profile.pattern_coverage);
+        // 이전 버전에서 기록했던 최대 범위 밖의 통계만 정리합니다.
+        profile.trigrams.retain(|keys, _| trainer.tracks(keys));
+        profile.initial_trigrams.retain(|keys| trainer.tracks(keys));
         let mut app = App {
             layout,
             words,
@@ -261,7 +264,8 @@ impl App {
                 // 키 학습 단계에서만 약한 바이그램을 갱신합니다.
                 self.profile.record_pair(prev, ch, sample.clean);
             }
-            if let Some((keys, trigram)) = self.lesson.trigram_sample() {
+            // Phase 1에서도 Phase 2의 최대 범위에 속하는 트라이그램을 미리 기록합니다.
+            if let Some((keys, trigram)) = self.lesson.trigram_sample().filter(|(keys, _)| self.trainer.tracks(keys)) {
                 self.profile.record_trigram(keys.clone(), trigram);
                 if self.profile.pattern_training
                     && !self.profile.initial_trigrams.contains(&keys)
@@ -535,6 +539,46 @@ mod tests {
         assert_eq!(app.profile.pattern_coverage, 35);
         assert!(patterns.iter().all(|k| app.profile.initial_trigrams.contains(k)));
         assert!(app.pattern_keys().count() >= patterns.len());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn records_maximum_coverage_trigrams_in_both_phases() {
+        let (old, dir) = app_for(WordList::english(), "tracked-trigrams");
+        let mut profile = old.profile;
+        let sample = crate::trigram::TrigramSample { ms: Some(200), clean: true };
+        profile.record_trigram("and".into(), sample);
+        profile.initial_trigrams.insert("and".into());
+        profile.record_trigram("ing".into(), sample);
+        let saved_ing = profile.trigrams["ing"].clone();
+        let ngrams = Ngrams { letters: std::collections::HashMap::new(), trigrams: vec![
+            (['t', 'h', 'e'], 50.0), (['i', 'n', 'g'], 30.0), (['a', 'n', 'd'], 20.0),
+        ]};
+        let mut app = App::new_with_ngrams(old.layout, old.words, profile, old.targets, old.save_path, None, &ngrams);
+        assert_eq!(app.pattern_keys().collect::<Vec<_>>(), vec!["the"]);
+        assert_eq!(app.profile.trigrams["ing"], saved_ing);
+        assert!(!app.profile.trigrams.contains_key("and"));
+        assert!(!app.profile.initial_trigrams.contains("and"));
+        for phase2 in [false, true] {
+            if phase2 {
+                app.profile.enter_pattern_training(app.targets.wpm);
+            }
+            let before = app.profile.trigrams["ing"].clone();
+            let items: Vec<_> = ["the", "bring", "and", "the"].iter().map(|word| crate::words::line::Item {
+                text: (*word).into(), keys: (*word).into(), real: true,
+            }).collect();
+            app.start(Target::from_items(&items));
+            let mut now = Instant::now();
+            for ch in "the bring and".chars() {
+                now += Duration::from_millis(100);
+                app.type_char(ch, now);
+            }
+            assert!(app.profile.trigrams.contains_key("the"));
+            assert_ne!(app.profile.trigrams["ing"], before);
+            assert!(!app.profile.trigrams.contains_key("and"));
+            assert!(!app.profile.trigrams.contains_key("bri"));
+            assert_eq!(app.profile.pattern_training, phase2);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
