@@ -208,7 +208,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();
         if app.uses_three_phase() {
-            format!(" focus: {} · {:.0}% / {:.0}% ", app.focus_trigrams.join(", "),
+            format!(" focus: {} · {:.0}% / {:.0}% ", patterns.join(", "),
                 app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)
         } else {
             format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
@@ -572,8 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn optimized_korean_keyboard_shows_only_jamo_and_blank_marks() {
-        let layout = Layout::atreus_ko();
+    fn korean_keyboard_shows_only_jamo_and_blank_marks() {
+        let layout = Layout::load("mine", None).unwrap();
         let words = WordList::korean();
         let profile = Profile::new(&layout, &make_plan(&layout, &words));
         let targets = Targets { wpm: 30.0, accuracy: 0.90 };

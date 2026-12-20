@@ -198,8 +198,8 @@ mod tests {
     }
 
     #[test]
-    fn optimized_korean_plan_opens_native_and_shift_keys() {
-        let plan = make_plan(&Layout::atreus_ko(), &WordList::korean());
+    fn korean_plan_opens_native_and_shift_keys() {
+        let plan = make_plan(&Layout::load("mine", None).unwrap(), &WordList::korean());
         assert_eq!(plan.order.len(), 26 + crate::hangul::SHIFT_KEYS.len());
         assert_eq!(mask_of(plan.order.iter().copied()).count_ones() as usize, plan.order.len());
         for key in ('a'..='z').chain(crate::hangul::SHIFT_KEYS) {

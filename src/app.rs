@@ -31,7 +31,6 @@ pub const HINT_DELAY: Duration = Duration::from_millis(1500);
 
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
-pub const KO_ENGLISH_WARNING: &str = "Keep the keyboard and OS input in English";
 
 pub struct App {
     pub layout: Layout,
@@ -82,7 +81,7 @@ impl App {
             profile.pattern_training = true;
             profile.unlocked = profile.order.len();
         }
-        let trainer = if words.lang == Lang::Ko && layout.is_atreus_ko() {
+        let trainer = if words.lang == Lang::Ko {
             Trainer::with_general(&words, &profile.order, ngrams, true)
         } else {
             Trainer::new(&words, &profile.order, ngrams)
@@ -120,7 +119,7 @@ impl App {
     }
 
     pub fn uses_three_phase(&self) -> bool {
-        self.lang() == Lang::Ko && self.layout.is_atreus_ko()
+        self.lang() == Lang::Ko
     }
 
     pub fn pattern_goal(&self) -> f64 {
@@ -264,18 +263,12 @@ impl App {
 
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
-            let warning = if self.lang() == Lang::Ko && self.layout.is_atreus_ko() {
-                KO_ENGLISH_WARNING
-            } else {
-                IME_WARNING
-            };
-            self.message = Some(warning.to_string());
+            self.message = Some(IME_WARNING.to_string());
             return;
         }
-        if [IME_WARNING, KO_ENGLISH_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
+        if self.message.as_deref() == Some(IME_WARNING) {
             self.message = None;
         }
-        let c = self.target.input_key(&self.layout, self.lesson.pos, c);
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
             self.profile.record(ch, sample);
             if let Some((keys, trigram)) = self.lesson.trigram_sample() {
@@ -506,8 +499,8 @@ mod tests {
     }
 
     #[test]
-    fn optimized_korean_accepts_english_layer_keys() {
-        let layout = Layout::atreus_ko();
+    fn korean_accepts_standard_dubeolsik_on_english_layout() {
+        let layout = Layout::load("mine", None).unwrap();
         let words = WordList::korean();
         let profile = Profile::new(&layout, &make_plan(&layout, &words));
         let mut app = App::new(layout, words, profile,
@@ -516,20 +509,20 @@ mod tests {
             text: "하까하".into(), keys: "gkRkgk".into(), real: true,
         }]));
         let now = Instant::now();
-        for (i, key) in "riTi".chars().enumerate() {
+        for (i, key) in "gkRk".chars().enumerate() {
             app.type_char(key, now + Duration::from_millis(100 * i as u64));
         }
         assert_eq!(app.lesson.pos, 4);
         assert_eq!(app.lesson.accuracy(), Some(1.0));
         assert!(app.profile.stats('g').is_some());
-        app.type_char('g', now + Duration::from_millis(500)); // ㅅ position, not ㅎ
+        app.type_char('t', now + Duration::from_millis(500)); // ㅅ, not ㅎ
         assert_eq!(app.lesson.pos, 4);
         assert!(app.lesson.is_blocked());
     }
 
     #[test]
-    fn optimized_korean_keeps_three_phase_progress() {
-        let layout = Layout::atreus_ko();
+    fn korean_keeps_three_phase_progress() {
+        let layout = Layout::load("mine", None).unwrap();
         let words = WordList::korean();
         let mut profile = Profile::new(&layout, &make_plan(&layout, &words));
         profile.enter_pattern_training(25.0);

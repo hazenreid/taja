@@ -31,7 +31,7 @@ use words::{Lang, WordList};
 enum LangArg {
     /// English
     En,
-    /// Korean (native dubeolsik; default: optimized Atreus Korean layout)
+    /// Korean (standard dubeolsik on the selected English layout)
     Ko,
 }
 
@@ -44,7 +44,7 @@ const DEFAULT_LAYOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/layouts/mine.
 #[command(version)]
 struct Args {
     /// Layout: "qwerty", a name (<name>.txt in the layouts folder) or a file path
-    /// [default: mine for English, atreus-ko for Korean]
+    /// [default: mine for both English and Korean]
     #[arg(short, long)]
     layout: Option<String>,
 
@@ -123,11 +123,7 @@ fn run_app(args: Args) -> Result<(), String> {
         accuracy: args.target_acc / 100.0,
     };
 
-    let layout = if lang == Lang::Ko && args.layout.is_none() {
-        Layout::atreus_ko()
-    } else {
-        Layout::load(args.layout.as_deref().unwrap_or(DEFAULT_LAYOUT), paths.layouts.as_deref())?
-    };
+    let layout = Layout::load(args.layout.as_deref().unwrap_or(DEFAULT_LAYOUT), paths.layouts.as_deref())?;
     if let Some(path) = &args.epub {
         return book::run(path, layout, lang, &paths.profiles.join("books"), args.reset);
     }

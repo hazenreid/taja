@@ -295,7 +295,7 @@ mod tests {
     fn korean_trigrams_include_native_compound_vowels() {
         let words = WordList::from_sources(Lang::Ko, &[("워 사과 까", 1.0)]);
         let n = Ngrams::from_words(&words);
-        let order = crate::layout::Layout::atreus_ko().iter().map(|p| p.2).chain(crate::hangul::SHIFT_KEYS).collect::<Vec<_>>();
+        let order = crate::layout::Layout::load("mine", None).unwrap().iter().map(|p| p.2).chain(crate::hangul::SHIFT_KEYS).collect::<Vec<_>>();
         let trainer = Trainer::with_general(&words, &order, &n, true);
         assert!(trainer.pattern_keys().any(|p| p == "dnj"));
         assert!(trainer.pattern_keys().any(|p| p == "rhk"));
