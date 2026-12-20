@@ -252,11 +252,7 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
                     spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
                 }
                 None => {
-                    let label = app.layout.special_label(r, c);
-                    let style = if matches!(label, "Space" | "SP") && next == Some(' ') {
-                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-                    } else { Style::new().fg(Color::DarkGray) };
-                    spans.push(Span::styled(keyboard_cell(label), style));
+                    spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
                 }
             }
             spans.push(Span::raw(" "));
@@ -573,6 +569,22 @@ mod tests {
             }
         }
         (letters, lit)
+    }
+
+    #[test]
+    fn optimized_korean_keyboard_shows_only_jamo_and_blank_marks() {
+        let layout = Layout::atreus_ko();
+        let words = WordList::korean();
+        let profile = Profile::new(&layout, &make_plan(&layout, &words));
+        let targets = Targets { wpm: 30.0, accuracy: 0.90 };
+        let path = std::env::temp_dir().join("taja-ui-test-ko-never-saved.json");
+        let app = App::new(layout, words, profile, targets, path, None);
+        let lines = screen(&app, 80, 24);
+        let top = lines.iter().position(|l| l.contains("Keyboard")).unwrap();
+        let keys = lines[top + 1..=top + 3].join("");
+        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 4, "{keys}");
+        assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 26, "{keys}");
+        assert!(!keys.contains('^') && !keys.contains('@') && !keys.contains('한') && !keys.contains("SP"));
     }
 
     #[test]

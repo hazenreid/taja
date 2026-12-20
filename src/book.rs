@@ -720,11 +720,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
                     } else { Style::new().fg(Color::White) };
                     spans.push(Span::styled(cell, style));
                 } else {
-                    let label = app.layout.special_label(r, c);
-                    let style = if matches!(label, "Space" | "SP") && hint == Some(' ') {
-                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-                    } else { Style::new().fg(Color::DarkGray) };
-                    spans.push(Span::styled(keyboard_cell(label), style));
+                    spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
                 }
                 spans.push(Span::raw(" "));
             }

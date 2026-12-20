@@ -131,21 +131,6 @@ impl Layout {
         self.name == "atreus-ko"
     }
 
-    /// Non-letter keys shown in the physical keyboard, not trainable letters.
-    pub fn special_label(&self, row: usize, col: usize) -> &'static str {
-        if self.is_atreus_ko() {
-            match (row, col) {
-                (0, 4) => "^",
-                (1, 4) => "한",
-                (1, 8) => "SP",
-                (2, 4) => "@",
-                _ => "·",
-            }
-        } else {
-            "·"
-        }
-    }
-
     /// `arg`가 "qwerty"면 내장 레이아웃, 존재하는 파일 경로면 그 파일,
     /// 아니면 `layouts_dir/<arg>.txt`를 읽습니다.
     pub fn load(arg: &str, layouts_dir: Option<&Path>) -> Result<Self, String> {
@@ -218,9 +203,8 @@ mod tests {
         let layout = super::Layout::atreus_ko();
         assert!(layout.missing_letters().is_empty());
         assert_eq!(layout.iter().count(), 26);
-        for (r, c, label) in [(0, 4, "^"), (1, 4, "한"), (1, 8, "SP"), (2, 4, "@")] {
+        for (r, c) in [(0, 4), (1, 4), (1, 8), (2, 4)] {
             assert_eq!(layout.key_at(r, c), None);
-            assert_eq!(layout.special_label(r, c), label);
         }
     }
 
