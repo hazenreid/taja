@@ -1,5 +1,6 @@
 //! 연습할 한 줄: 누를 키 순서와, 화면에 보여줄 글자 단위(영어 글자, 한글 음절, 띄어쓰기).
 
+use crate::layout::Layout;
 use crate::words::Lang;
 use crate::words::line::Item;
 
@@ -62,6 +63,23 @@ impl Target {
         self.units.iter().map(|u| crate::words::char_width(u.ch)).sum()
     }
 
+    /// Whether this keystroke belongs to a Hangul syllable, not literal ASCII.
+    pub fn is_hangul_at(&self, pos: usize) -> bool {
+        self.lang == Lang::Ko && self.units.iter().any(|unit| {
+            unit.start <= pos && pos < unit.end && crate::hangul::is_syllable(unit.ch)
+        })
+    }
+
+    /// Keep lesson targets and statistics in native two-set keys. Only map
+    /// incoming English-layer characters when practicing a Hangul syllable.
+    pub fn input_key(&self, layout: &Layout, pos: usize, key: char) -> char {
+        if self.is_hangul_at(pos) {
+            layout.map_atreus_english_key(key)
+        } else {
+            key
+        }
+    }
+
     /// 키를 `pos`개 쳤을 때 이 글자가 어떻게 보이는지. 아직 시작 전이면 None.
     pub fn typed_form(&self, unit: &Unit, pos: usize) -> Option<char> {
         if pos <= unit.start {
@@ -84,6 +102,19 @@ mod tests {
             keys: keys.into(),
             real: true,
         }
+    }
+
+    #[test]
+    fn optimized_korean_remaps_hangul_but_not_literal_ascii() {
+        let layout = Layout::atreus_ko();
+        let t = Target::from_items_for(Lang::Ko, &[item("하까 A,", "gkRk A,")]);
+        let typed: String = "riTi A,".chars().enumerate()
+            .map(|(pos, key)| t.input_key(&layout, pos, key))
+            .collect();
+        assert_eq!(typed, "gkRk A,");
+        assert_eq!(t.input_key(&Layout::qwerty(), 0, 'g'), 'g');
+        let english = Target::from_items_for(Lang::En, &[item("ri", "ri")]);
+        assert_eq!(english.input_key(&layout, 0, 'r'), 'r');
     }
 
     #[test]

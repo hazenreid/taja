@@ -9,12 +9,14 @@ pub mod plan;
 
 use std::fmt;
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub const ROWS: usize = 3;
 pub const COLS: usize = 10;
 
 const QWERTY: &str = include_str!("../../assets/layouts/qwerty.txt");
 const ATREUS_KO: &str = include_str!("../../layouts/atreus-ko.txt");
+const ATREUS_EN: &str = include_str!("../../layouts/mine.txt");
 
 /// 빈 칸을 문자열로 보여줄 때 쓰는 글자.
 const EMPTY_MARK: char = '.';
@@ -131,6 +133,22 @@ impl Layout {
         self.name == "atreus-ko"
     }
 
+    /// Map a key received from the Atreus English firmware layer by its
+    /// physical position, keeping Shift and non-letter keys intact.
+    pub fn map_atreus_english_key(&self, key: char) -> char {
+        if !self.is_atreus_ko() || !key.is_ascii_alphabetic() {
+            return key;
+        }
+        static ENGLISH: OnceLock<Layout> = OnceLock::new();
+        let english = ENGLISH.get_or_init(|| {
+            Self::parse("mine", ATREUS_EN).expect("built-in Atreus English layout is invalid")
+        });
+        english.position(key.to_ascii_lowercase())
+            .and_then(|(r, c)| self.key_at(r, c))
+            .map(|ch| if key.is_ascii_uppercase() { ch.to_ascii_uppercase() } else { ch })
+            .unwrap_or(key)
+    }
+
     /// `arg`가 "qwerty"면 내장 레이아웃, 존재하는 파일 경로면 그 파일,
     /// 아니면 `layouts_dir/<arg>.txt`를 읽습니다.
     pub fn load(arg: &str, layouts_dir: Option<&Path>) -> Result<Self, String> {
@@ -210,6 +228,24 @@ mod tests {
 
     use super::*;
 
+
+    #[test]
+    fn atreus_english_input_maps_every_physical_letter_and_shift() {
+        let korean = Layout::atreus_ko();
+        let english = Layout::parse("mine", ATREUS_EN).unwrap();
+        assert_eq!(korean.map_atreus_english_key('r'), 'g'); // ㅎ
+        assert_eq!(korean.map_atreus_english_key('g'), 't'); // ㅅ
+        assert_eq!(korean.map_atreus_english_key('T'), 'R'); // ㄲ
+        for (r, c, key) in english.iter() {
+            let expected = korean.key_at(r, c).unwrap();
+            assert_eq!(korean.map_atreus_english_key(key), expected);
+            assert_eq!(korean.map_atreus_english_key(key.to_ascii_uppercase()), expected.to_ascii_uppercase());
+        }
+        for key in [' ', '^', '@', '1', ','] {
+            assert_eq!(korean.map_atreus_english_key(key), key);
+        }
+        assert_eq!(Layout::qwerty().map_atreus_english_key('r'), 'r');
+    }
 
     #[test]
     fn parses_qwerty() {

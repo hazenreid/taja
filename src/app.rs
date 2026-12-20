@@ -31,7 +31,7 @@ pub const HINT_DELAY: Duration = Duration::from_millis(1500);
 
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
-const KO_SYNC_WARNING: &str = "Start in English, then tap LOWER + LANG (SYNC)";
+pub const KO_ENGLISH_WARNING: &str = "Keep the keyboard and OS input in English";
 
 pub struct App {
     pub layout: Layout,
@@ -265,16 +265,17 @@ impl App {
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
             let warning = if self.lang() == Lang::Ko && self.layout.is_atreus_ko() {
-                KO_SYNC_WARNING
+                KO_ENGLISH_WARNING
             } else {
                 IME_WARNING
             };
             self.message = Some(warning.to_string());
             return;
         }
-        if [IME_WARNING, KO_SYNC_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
+        if [IME_WARNING, KO_ENGLISH_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
             self.message = None;
         }
+        let c = self.target.input_key(&self.layout, self.lesson.pos, c);
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
             self.profile.record(ch, sample);
             if let Some((keys, trigram)) = self.lesson.trigram_sample() {
@@ -502,6 +503,28 @@ mod tests {
         assert_eq!(loaded.target_wpm, Some(30.0));
         assert_eq!(loaded.trigrams, app.profile.trigrams);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn optimized_korean_accepts_english_layer_keys() {
+        let layout = Layout::atreus_ko();
+        let words = WordList::korean();
+        let profile = Profile::new(&layout, &make_plan(&layout, &words));
+        let mut app = App::new(layout, words, profile,
+            Targets { wpm: 25.0, accuracy: 0.95 }, PathBuf::new(), None);
+        app.start(Target::from_items_for(Lang::Ko, &[crate::words::line::Item {
+            text: "하까하".into(), keys: "gkRkgk".into(), real: true,
+        }]));
+        let now = Instant::now();
+        for (i, key) in "riTi".chars().enumerate() {
+            app.type_char(key, now + Duration::from_millis(100 * i as u64));
+        }
+        assert_eq!(app.lesson.pos, 4);
+        assert_eq!(app.lesson.accuracy(), Some(1.0));
+        assert!(app.profile.stats('g').is_some());
+        app.type_char('g', now + Duration::from_millis(500)); // ㅅ position, not ㅎ
+        assert_eq!(app.lesson.pos, 4);
+        assert!(app.lesson.is_blocked());
     }
 
     #[test]

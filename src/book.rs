@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::app::HINT_DELAY;
+use crate::app::{HINT_DELAY, KO_ENGLISH_WARNING};
 use crate::hangul;
 use crate::layout::{COLS, Layout};
 use crate::lesson::{Lesson, Outcome};
@@ -520,7 +520,7 @@ impl BookApp {
         if self.done() { return Ok(()); }
         if hangul::is_hangul_input(c) {
             let warning = if self.lang == Lang::Ko && self.layout.is_atreus_ko() {
-                "Start in English, then tap LOWER + LANG (SYNC)"
+                KO_ENGLISH_WARNING
             } else {
                 "Switch the OS input to English"
             };
@@ -528,6 +528,7 @@ impl BookApp {
             return Ok(());
         }
         self.message = None;
+        let c = self.target.input_key(&self.layout, self.lesson.pos, c);
         if matches!(self.lesson.type_char(c, now), Outcome::Correct { .. }) && self.lesson.is_done() {
             self.last_line = Some((self.lesson.wpm(now).unwrap_or(0.0), self.lesson.accuracy().unwrap_or(0.0)));
             self.start_line(self.end);
@@ -705,6 +706,16 @@ fn draw(f: &mut Frame, app: &BookApp) {
         // Same ortholinear keyboard layout as the trainer. No locked/mastered colors.
         // Match adaptive practice: a wrong key or a timed hesitation reveals the hint.
         let hint = app.lesson.is_blocked().then(|| app.lesson.current()).flatten();
+        // Hangul hints already use the optimized layout. For literal English
+        // letters, highlight their physical position on the English firmware.
+        let literal_english = app.lang == Lang::Ko && app.layout.is_atreus_ko()
+            && !app.target.is_hangul_at(app.lesson.pos)
+            && hint.is_some_and(|c| c.is_ascii_alphabetic());
+        let physical_hint = if literal_english {
+            hint.map(|c| app.layout.map_atreus_english_key(c))
+        } else {
+            hint
+        };
         let mut rows = Vec::new();
         for (r, row) in app.layout.keys.iter().enumerate() {
             let mut spans = Vec::new();
@@ -713,9 +724,9 @@ fn draw(f: &mut Frame, app: &BookApp) {
                 if let Some(ch) = app.layout.key_at(r, c) {
                     let label = app.lang.key_label(ch);
                     let cell = keyboard_cell(&label);
-                    let style = if hint == Some(ch) {
+                    let style = if physical_hint == Some(ch) {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-                    } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
+                    } else if physical_hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
                         Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD)
                     } else { Style::new().fg(Color::White) };
                     spans.push(Span::styled(cell, style));
@@ -727,7 +738,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
             rows.push(Line::from(spans));
         }
         let title = match hint {
-            Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
+            Some(c) if literal_english || c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
             Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
             _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
         };
@@ -1019,6 +1030,22 @@ mod tests {
         assert!(load_position(&path, 5).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn korean_epub_accepts_english_layer_and_literal_ascii() {
+        let book = Book { text: "하까 A,B".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::atreus_ko(), Lang::Ko,
+            PathBuf::new(), "Test".into(), 0);
+        app.start_line(0);
+        let now = Instant::now();
+        for (i, key) in "riTi A,".chars().enumerate() {
+            app.type_char(key, now + Duration::from_millis(100 * i as u64)).unwrap();
+        }
+        assert_eq!(app.lesson.pos, 7);
+        assert_eq!(app.position(), 5);
+        assert_eq!(app.lesson.accuracy(), Some(1.0));
+        assert_eq!(app.lesson.current(), Some('B'));
+    }
+
     #[test]
     fn korean_epub_target_uses_native_hangul_and_literal_ascii() {
         let t = make_target(Lang::Ko, &['까', '워', ' ', 'A', ',']);
