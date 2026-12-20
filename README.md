@@ -14,6 +14,7 @@ cargo run --release                     # 기본 레이아웃 (저장소의 layo
 cargo run --release -- --layout qwerty  # QWERTY
 cargo run --release -- --layout mine    # 레이아웃 폴더의 mine.txt
 cargo run --release -- --lang ko        # 한글 (두벌식)
+cargo run --release -- --lang cham      # 한글 (Atreus 참신세벌식 v18)
 cargo run --release -- --reset          # 진도를 지우고 처음부터 (한글은 --lang ko --reset)
 cargo run --release -- --help           # 옵션 보기
 ```
@@ -42,7 +43,7 @@ cargo run --release -- --help           # 옵션 보기
 
 옵션:
 
-- `--lang en|ko`: 연습할 언어 (기본 en)
+- `--lang en|ko|cham`: 연습할 언어 (기본 en)
 - `--target-wpm 30`: 키별 시작 목표 속도 (기본 30, 한글은 ×5 해서 150 KPM으로 표시).
   모든 키를 통과해서 목표가 오른 뒤에는 진도 파일에 저장된 목표를 씀
 - `--target-acc 90`: 키별 목표 정확도 % (기본 90)
@@ -58,6 +59,7 @@ DRM 없는 로컬 EPUB의 본문을 책 순서대로 입력합니다. 일반 EPU
 ```sh
 taja --epub /path/to/book.epub
 taja --epub /path/to/book.epub --lang ko
+taja --epub /path/to/book.epub --lang cham
 taja --epub /path/to/book.epub --reset
 taja --epub-info /path/to/book.epub      # 추출 및 진도 진단 (한글은 --lang ko)
 # 개발 중: cargo run --release -- --epub /path/to/book.epub
