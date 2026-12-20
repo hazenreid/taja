@@ -13,8 +13,9 @@
 cargo run --release                     # 기본 레이아웃 (저장소의 layouts/mine.txt)
 cargo run --release -- --layout qwerty  # QWERTY
 cargo run --release -- --layout mine    # 레이아웃 폴더의 mine.txt
-cargo run --release -- --lang ko        # 한글 (두벌식)
-cargo run --release -- --lang cham      # 한글 (Atreus 미러 참신세벌식 v18)
+cargo run --release -- --lang ko        # 한글 (Atreus 최적화 두벌식)
+cargo run --release -- --lang ko --layout mine # 기존 영문 배열의 두벌식 매핑
+cargo run --release -- --lang cham      # 이전 세벌식 펌웨어 전용
 cargo run --release -- --reset          # 진도를 지우고 처음부터 (한글은 --lang ko --reset)
 cargo run --release -- --help           # 옵션 보기
 ```
@@ -292,9 +293,29 @@ cargo test
 기능 기획과 레이아웃·연습 방식에 대한 결정은 직접 했고, 코드와 테스트, 문서 작성은 Claude Code가 했습니다.
 각 커밋의 `Co-Authored-By: Claude` 표시로 어느 변경을 Claude가 함께 작성했는지 볼 수 있습니다.
 
-## Atreus 미러 참신세벌식 v18
+## Atreus 최적화 두벌식
 
-`hazenreid/keeb`의 미러 참신세벌식 QMK 배열 전용 연습 모드입니다. 기존 영어/두벌식은 그대로 유지됩니다.
+현재 keeb main의 한글 레이어와 동일한 물리 배치를 내장합니다. 그냥 `taja --lang ko`로 실행하세요.
+`--layout atreus-ko`로 명시할 수도 있고, 기존 영문 배열의 한글 매핑은 `--lang ko --layout mine`으로 유지합니다.
+
+```
+ㅡ ㅕ ㅓ ㄴ ^       ㅊ ㅁ ㅋ ㅅ ㅗ
+ㅎ ㅏ ㄷ ㅣ 한영    ㄹ ㅇ ㄱ Space ㅈ
+ㅜ ㅔ ㅛ ㅐ @       ㅍ ㅂ ㅌ ㅠ ㅑ
+```
+
+RAISE → 오른쪽 안쪽 SYNC로 연습 모드에 들어갑니다. 이때 OS 입력기는 영문
+(US/QWERTY), 키보드는 한글 배열입니다. 종료할 때는 SYNC 또는 RAISE → SYNC로
+영어 배열로 복귀합니다. LANG은 일반 한글 입력으로 전환합니다.
+기본 모드는 위치 익히기 → 상위 200개 트라이그램 → 일반 단어 연습(30% 달성 후)의 3단계이며,
+기존 프로필은 덮어쓰지 않고 `atreus-ko-ko.json`에 기록합니다.
+EPUB도 `--lang ko`로 사용할 수 있습니다.
+
+## Atreus 미러 참신세벌식 v18 (이전 펌웨어 전용)
+
+현재 keeb main은 위의 두벌식으로 바뀌었습니다. 아래는 기존 세벌식 펌웨어 전용 사용법입니다.
+
+`hazenreid/keeb`의 미러 참신세벌식 QMK 배열 전용 연습 모드입니다. 이전 펌웨어를 사용한다면 그대로 연습할 수 있습니다.
 
 1. keeb의 main 펌웨어를 빌드하고 플래시합니다.
 2. QMK에서 RAISE를 한 번 누른 후 오른쪽 안쪽 SYNC를 눌러 **raw practice** 모드로 들어갑니다.

@@ -165,11 +165,9 @@ pub fn char_width(c: char) -> usize {
 /// labels, so use five columns instead of the legacy three.
 pub fn keyboard_cell(lang: Lang, label: &str) -> String {
     if lang != Lang::Cham {
-        return if char_width(label.chars().next().unwrap_or(' ')) == 2 {
-            format!(" {label}")
-        } else {
-            format!(" {label} ")
-        };
+        let padding = 3usize.saturating_sub(display_width(label));
+        let left = (padding + 1) / 2;
+        return format!("{}{label}{}", " ".repeat(left), " ".repeat(padding - left));
     }
     let padding = 5usize.saturating_sub(display_width(label));
     let left = padding / 2;

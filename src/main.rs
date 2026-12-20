@@ -32,9 +32,9 @@ use words::{Lang, WordList};
 enum LangArg {
     /// English
     En,
-    /// Korean (dubeolsik; follows the layout's letters: q=ㅂ, w=ㅈ, ...)
+    /// Korean (native dubeolsik; default: optimized Atreus Korean layout)
     Ko,
-    /// Atreus mirrored 참신세벌식 v18 (raw-position practice mode)
+    /// Legacy Atreus mirrored 참신세벌식 v18 (requires old firmware)
     Cham,
 }
 
@@ -47,9 +47,9 @@ const DEFAULT_LAYOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/layouts/mine.
 #[command(version)]
 struct Args {
     /// Layout: "qwerty", a name (<name>.txt in the layouts folder) or a file path
-    /// [default: layouts/mine.txt in the taja source folder]
-    #[arg(short, long, default_value = DEFAULT_LAYOUT, hide_default_value = true)]
-    layout: String,
+    /// [default: mine for English, atreus-ko for Korean]
+    #[arg(short, long)]
+    layout: Option<String>,
 
     /// Language to practice
     #[arg(long, value_enum, default_value = "en")]
@@ -130,12 +130,14 @@ fn run_app(args: Args) -> Result<(), String> {
     let layout = if lang == Lang::Cham {
         // The raw firmware protocol is tied to this physical Atreus layout.
         // Reject an unrelated explicit layout rather than corrupt measurements.
-        if args.layout != DEFAULT_LAYOUT && args.layout != "atreus-cham-v18-mirror" {
+        if args.layout.as_deref().is_some_and(|arg| arg != "atreus-cham-v18-mirror") {
             return Err("--lang cham uses the built-in atreus-cham-v18-mirror layout".into());
         }
         Layout::cham()
+    } else if lang == Lang::Ko && args.layout.is_none() {
+        Layout::atreus_ko()
     } else {
-        Layout::load(&args.layout, paths.layouts.as_deref())?
+        Layout::load(args.layout.as_deref().unwrap_or(DEFAULT_LAYOUT), paths.layouts.as_deref())?
     };
     if let Some(path) = &args.epub {
         return book::run(path, layout, lang, &paths.profiles.join("books"), args.reset);

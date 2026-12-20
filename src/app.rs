@@ -81,7 +81,11 @@ impl App {
             profile.pattern_training = true;
             profile.unlocked = profile.order.len();
         }
-        let trainer = Trainer::new(&words, &profile.order, ngrams);
+        let trainer = if words.lang == Lang::Ko && layout.is_atreus_ko() {
+            Trainer::with_general(&words, &profile.order, ngrams, true)
+        } else {
+            Trainer::new(&words, &profile.order, ngrams)
+        };
         let mut app = App {
             layout,
             words,
@@ -114,8 +118,12 @@ impl App {
         self.profile.focus(self.targets)
     }
 
+    pub fn uses_three_phase(&self) -> bool {
+        self.lang() == Lang::Cham || (self.lang() == Lang::Ko && self.layout.is_atreus_ko())
+    }
+
     pub fn pattern_goal(&self) -> f64 {
-        if self.words.lang == Lang::Cham { CHAM_MASTERY_GOAL } else { MASTERY_GOAL }
+        if self.uses_three_phase() { CHAM_MASTERY_GOAL } else { MASTERY_GOAL }
     }
 
     pub fn pattern_mastery(&self) -> f64 {
@@ -126,7 +134,7 @@ impl App {
         let focus = self.focus();
         self.focus_trigrams.clear();
         if self.profile.pattern_training {
-            let items = if self.words.lang == Lang::Cham {
+            let items = if self.uses_three_phase() {
                 let general = self.profile.cham_general_training;
                 self.focus_trigrams = if general {
                     self.trainer.weakest_focus(&self.profile.trigrams, self.targets)
@@ -176,7 +184,7 @@ impl App {
             self.profile.enter_pattern_training(self.targets.wpm);
             return Some("All keys passed! Trigram training started".into());
         }
-        if self.words.lang == Lang::Cham {
+        if self.uses_three_phase() {
             if !self.profile.cham_general_training {
                 if self.pattern_mastery() >= self.pattern_goal() {
                     self.profile.cham_general_training = true;
@@ -255,7 +263,7 @@ impl App {
 
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
-            self.message = Some(if self.lang() == Lang::Cham { "Use English input: tap RAISE, then SYNC for raw practice".into() } else { IME_WARNING.to_string() });
+            self.message = Some(if self.uses_three_phase() { "Use English input: tap RAISE, then SYNC for raw practice".into() } else { IME_WARNING.to_string() });
             return;
         }
         if self.message.as_deref() == Some(IME_WARNING) || self.message.as_deref() == Some("Use English input: tap RAISE, then SYNC for raw practice") {

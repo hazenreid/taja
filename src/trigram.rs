@@ -91,6 +91,10 @@ impl Trainer {
     /// 말뭉치 빈도 상위 200개 중 실제 사전 단어로 칠 수 있는 패턴만 사용.
     /// 공백 패턴은 새 학습 단계에서 제외하되 기존 언락 계획은 바꾸지 않습니다.
     pub fn new(words: &WordList, order: &[char], ngrams: &Ngrams) -> Self {
+        Self::with_general(words, order, ngrams, words.lang == Lang::Cham)
+    }
+
+    pub fn with_general(words: &WordList, order: &[char], ngrams: &Ngrams, general_training: bool) -> Self {
         let mask = mask_of(order.iter().copied());
         let mut general = Vec::new();
         let mut by_pattern: HashMap<String, Vec<usize>> = HashMap::new();
@@ -119,7 +123,7 @@ impl Trainer {
         let core_len = candidates.len().min(CORE_LIMIT);
         // The first 200 patterns are the core. Cham keeps other patterns
         // too, for weakest-first selection in general practice.
-        if words.lang != Lang::Cham {
+        if !general_training {
             candidates.truncate(CORE_LIMIT);
         }
         let patterns = candidates.into_iter().map(|(keys, frequency)| {

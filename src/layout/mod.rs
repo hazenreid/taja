@@ -14,6 +14,7 @@ pub const ROWS: usize = 3;
 pub const COLS: usize = 10;
 
 const QWERTY: &str = include_str!("../../assets/layouts/qwerty.txt");
+const ATREUS_KO: &str = include_str!("../../layouts/atreus-ko.txt");
 
 /// 빈 칸을 문자열로 보여줄 때 쓰는 글자.
 const EMPTY_MARK: char = '.';
@@ -121,6 +122,32 @@ impl Layout {
         Self::parse("qwerty", QWERTY).expect("built-in QWERTY layout is invalid")
     }
 
+    /// Native two-set output letters at their optimized Atreus positions.
+    pub fn atreus_ko() -> Self {
+        Self::parse("atreus-ko", ATREUS_KO).expect("built-in Atreus Korean layout is invalid")
+    }
+
+    pub fn is_atreus_ko(&self) -> bool {
+        self.name == "atreus-ko"
+    }
+
+    /// Non-letter keys shown in the physical keyboard, not trainable letters.
+    pub fn special_label(&self, row: usize, col: usize) -> &'static str {
+        if self.is_atreus_ko() {
+            match (row, col) {
+                (0, 4) => "^",
+                (1, 4) => "한",
+                (1, 8) => "SP",
+                (2, 4) => "@",
+                _ => "·",
+            }
+        } else if self.name == "atreus-cham-v18-mirror" && (row, col) == (1, 8) {
+            "Space"
+        } else {
+            "·"
+        }
+    }
+
     /// 29 raw Hangul positions. The original physical L is Space, not a
     /// trainable letter; punctuation identifiers are real keys in this layout.
     pub fn cham() -> Self {
@@ -140,9 +167,14 @@ impl Layout {
         if arg.eq_ignore_ascii_case("qwerty") {
             return Ok(Self::qwerty());
         }
+        if arg.eq_ignore_ascii_case("atreus-ko") {
+            return Ok(Self::atreus_ko());
+        }
         let direct = Path::new(arg);
         let path = if direct.is_file() {
             direct.to_path_buf()
+        } else if arg == "mine" && !layouts_dir.is_some_and(|dir| dir.join("mine.txt").is_file()) {
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/layouts/mine.txt"))
         } else if let Some(dir) = layouts_dir {
             dir.join(format!("{arg}.txt"))
         } else {
@@ -196,6 +228,17 @@ pub fn is_letter(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn optimized_korean_has_all_native_letters_and_fixed_non_letter_positions() {
+        let layout = super::Layout::atreus_ko();
+        assert!(layout.missing_letters().is_empty());
+        assert_eq!(layout.iter().count(), 26);
+        for (r, c, label) in [(0, 4, "^"), (1, 4, "한"), (1, 8, "SP"), (2, 4, "@")] {
+            assert_eq!(layout.key_at(r, c), None);
+            assert_eq!(layout.special_label(r, c), label);
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -207,7 +207,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         let patterns: Vec<String> = app.focus_trigrams.iter()
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();
-        if app.lang() == Lang::Cham {
+        if app.uses_three_phase() {
             format!(" focus: {} · {:.0}% / {:.0}% ", app.focus_trigrams.join(", "),
                 app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)
         } else {
@@ -219,7 +219,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::new()
         .borders(Borders::ALL)
         .padding(Padding::vertical(1))
-        .title(if app.lang() == Lang::Cham {
+        .title(if app.uses_three_phase() {
             if app.profile.cham_general_training { " Phase 3 · General practice " }
             else if app.profile.pattern_training { " Phase 2 · Trigram practice " }
             else { " Phase 1 · Key positions " }
@@ -252,8 +252,8 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
                     spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
                 }
                 None => {
-                    let label = if app.lang() == Lang::Cham && r == 1 && c == 8 { "Space" } else { "·" };
-                    let style = if label == "Space" && next == Some(' ') {
+                    let label = app.layout.special_label(r, c);
+                    let style = if matches!(label, "Space" | "SP") && next == Some(' ') {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
                     } else { Style::new().fg(Color::DarkGray) };
                     spans.push(Span::styled(keyboard_cell(app.lang(), label), style));
@@ -300,7 +300,7 @@ fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: W
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
     // Cham intentionally has no individual-key bars. Phase 1 still uses the
     // measured key stats internally, shown by keyboard colors and focus.
-    if app.lang() == Lang::Cham {
+    if app.uses_three_phase() {
         let line = if app.profile.pattern_training {
             format!("Core trigrams: {:.1}% / {:.0}% · {} measured",
                 app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0,
