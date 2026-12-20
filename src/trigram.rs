@@ -288,13 +288,13 @@ mod tests {
         assert!(line.iter().map(|w| display_width(&w.text)).sum::<usize>() + line.len() - 1 <= 40);
     }
     #[test]
-    fn cham_trigrams_include_auxiliary_and_comma_positions() {
+    fn cham_trigrams_include_auxiliary_and_consonant_positions() {
         let words = WordList::from_sources(Lang::Cham, &[("워 사과 까", 1.0)]);
         let n = Ngrams::from_words(&words);
         let order = crate::layout::Layout::cham().iter().map(|p| p.2).collect::<Vec<_>>();
         let trainer = Trainer::new(&words, &order, &n);
-        assert!(trainer.pattern_keys().any(|p| p == "j.v"));
-        assert!(trainer.pattern_keys().any(|p| p == ",fk"));
+        assert!(trainer.pattern_keys().any(|p| p == "fzy"));
+        assert!(trainer.pattern_keys().any(|p| p == "sjd"));
         let target = Targets { wpm: 30.0, accuracy: 0.9 };
         let focus = trainer.common_focus(&HashMap::new(), target);
         assert_eq!(focus.len(), 3);

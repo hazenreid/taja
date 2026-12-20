@@ -34,7 +34,7 @@ enum LangArg {
     En,
     /// Korean (dubeolsik; follows the layout's letters: q=ㅂ, w=ㅈ, ...)
     Ko,
-    /// Atreus 참신세벌식 v18 (raw-position practice mode)
+    /// Atreus mirrored 참신세벌식 v18 (raw-position practice mode)
     Cham,
 }
 
@@ -130,8 +130,8 @@ fn run_app(args: Args) -> Result<(), String> {
     let layout = if lang == Lang::Cham {
         // The raw firmware protocol is tied to this physical Atreus layout.
         // Reject an unrelated explicit layout rather than corrupt measurements.
-        if args.layout != DEFAULT_LAYOUT && args.layout != "atreus-cham-v18" {
-            return Err("--lang cham uses the built-in atreus-cham-v18 layout".into());
+        if args.layout != DEFAULT_LAYOUT && args.layout != "atreus-cham-v18-mirror" {
+            return Err("--lang cham uses the built-in atreus-cham-v18-mirror layout".into());
         }
         Layout::cham()
     } else {

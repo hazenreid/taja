@@ -96,8 +96,8 @@ mod tests {
 
     #[test]
     fn cham_units_use_physical_positions() {
-        let t = Target::from_items_for(Lang::Cham, &[item("까워", "jkfj.v"), item("사", ",f")]);
-        assert_eq!(t.keys.iter().collect::<String>(), "jkfj.v ,f");
+        let t = Target::from_items_for(Lang::Cham, &[item("까워", "fdjfzy"), item("사", "sj")]);
+        assert_eq!(t.keys.iter().collect::<String>(), "fdjfzy sj");
         assert_eq!((t.units[1].start, t.units[1].end), (3, 6));
         assert_eq!(t.typed_form(&t.units[0], 2), Some('ㄲ'));
         assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));

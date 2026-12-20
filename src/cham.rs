@@ -1,20 +1,20 @@
-//! 참신세벌식 v18 adapted to the 44-key Atreus in hazenreid/keeb.
+//! Mirrored and optimized 참신세벌식 v18 for the 44-key Atreus in hazenreid/keeb.
 //! These are raw US-QWERTY POSITION identifiers, not the English layout letters.
-//! Space remains at physical L; ㅅ moves to comma. No Shift is needed for
+//! Space remains at physical L; ㅅ is at physical S, and ㅠ/ㅆ at C. No Shift is needed for
 //! modern syllables; choose one supported low-repeat spelling for each jamo.
 use crate::hangul;
 
 pub const CHO_KEYS: [&str; 19] = [
-    "k", "jk", "m", "i", "ji", "o", "u", ";", "j;", ",", "j,", "j", "n", "k,", "y",
-    "b", "p", "/", "h",
+    "d", "fd", "v", "e", "fe", "w", "r", "a", "fa", "s", "fs", "f", "x", "ds", "t",
+    ",", "q", "b", "g",
 ];
 pub const JUNG_KEYS: [&str; 21] = [
-    "f", "s", "b", "x", "v", "e", "t", "z", "g", "of", "os", "od", "a", "r",
-    ".v", ".e", ".d", "q", "c", "w", "d",
+    "j", ".", ",", "p", "y", "o", "m", "/", "h", "wj", "w.", "wk", ";", "u",
+    "zy", "zo", "zk", "c", "n", "i", "k",
 ];
 pub const JONG_KEYS: [&str; 28] = [
-    "", "e", "ea", "ex", "s", "sv", "sc", "f", "w", "we", "wa", "wz", "wx", "wr",
-    "wg", "wc", "a", "z", "zx", "x", "q", "d", "v", "t", "ez", "r", "g", "c",
+    "", "o", "o;", "op", ".", ".y", ".n", "j", "i", "io", "i;", "i/", "ip", "iu",
+    "ih", "in", ";", "/", "/p", "p", "c", "k", "y", "m", "o/", "u", "h", "n",
 ];
 
 const CHO_JAMO: [char; 19] = [
@@ -33,7 +33,7 @@ pub fn word_keys(s: &str) -> Option<String> {
 
 /// The rendering is based on the physical keys already accepted by the lesson.
 /// It mirrors the canonical composer, including a two-key initial, the auxiliary
-/// right-hand ㅗ/ㅜ and the v18 convenience coda ㄱ+ㅁ=ㄲ, ㄱ+ㅂ=ㅋ.
+/// left-hand ㅗ/ㅜ and the v18 convenience coda ㄱ+ㅁ=ㄲ, ㄱ+ㅂ=ㅋ.
 pub fn partial(c: char, typed: usize) -> Option<char> {
     let (cho, jung, jong) = hangul::split(c)?;
     let a = CHO_KEYS[cho];
@@ -47,8 +47,8 @@ pub fn partial(c: char, typed: usize) -> Option<char> {
     if typed <= a.len() + v.len() {
         let prefix = &v[..typed - a.len()];
         let i = match prefix {
-            "o" => 8, // auxiliary ㅗ
-            "." => 13, // auxiliary ㅜ
+            "w" => 8, // auxiliary ㅗ
+            "z" => 13, // auxiliary ㅜ
             _ => JUNG_KEYS.iter().position(|s| *s == prefix)?,
         };
         return Some(hangul::make_syllable(cho, i, 0));
@@ -60,12 +60,12 @@ pub fn partial(c: char, typed: usize) -> Option<char> {
 
 pub fn key_label(key: char) -> Option<&'static str> {
     Some(match key {
-        'q' => "ㅠ/ㅆ", 'w' => "ㅢ/ㄹ", 'e' => "ㅔ/ㄱ", 'r' => "ㅜ/ㅌ", 't' => "ㅕ/ㅊ",
-        'a' => "ㅛ/ㅁ", 's' => "ㅐ/ㄴ", 'd' => "ㅣ/ㅇ", 'f' => "ㅏ/ㄷ", 'g' => "ㅗ/ㅍ",
-        'z' => "ㅖ/ㅂ", 'x' => "ㅒ/ㅅ", 'c' => "ㅡ/ㅎ", 'v' => "ㅓ/ㅈ", 'b' => "ㅑ/ㅋ",
-        'y' => "ㅊ", 'u' => "ㅁ", 'i' => "ㄷ", 'o' => "ㄹ/ㅗ", 'p' => "ㅌ",
-        'h' => "ㅎ", 'j' => "ㅇ", 'k' => "ㄱ", ';' => "ㅂ",
-        'n' => "ㅈ", 'm' => "ㄴ", ',' => "ㅅ", '.' => "./ㅜ", '/' => "ㅍ",
+        'c' => "ㅠ/ㅆ", 'i' => "ㅢ/ㄹ", 'o' => "ㅔ/ㄱ", 'u' => "ㅜ/ㅌ", 'm' => "ㅕ/ㅊ",
+        ';' => "ㅛ/ㅁ", '.' => "ㅐ/ㄴ", 'k' => "ㅣ/ㅇ", 'j' => "ㅏ/ㄷ", 'h' => "ㅗ/ㅍ",
+        '/' => "ㅖ/ㅂ", 'p' => "ㅒ/ㅅ", 'n' => "ㅡ/ㅎ", 'y' => "ㅓ/ㅈ", ',' => "ㅑ/ㅋ",
+        't' => "ㅊ", 'r' => "ㅁ", 'e' => "ㄷ", 'w' => "ㄹ/ㅗ", 'q' => "ㅌ",
+        'g' => "ㅎ", 'f' => "ㅇ", 'd' => "ㄱ", 'a' => "ㅂ",
+        'x' => "ㅈ", 'v' => "ㄴ", 's' => "ㅅ", 'z' => "./ㅜ", 'b' => "ㅍ",
         ' ' => "Space",
         _ => return None,
     })
@@ -77,15 +77,25 @@ mod tests {
 
     #[test]
     fn known_words() {
-        assert_eq!(word_keys("학교").as_deref(), Some("hfeka"));
-        assert_eq!(word_keys("과일").as_deref(), Some("kofjdw"));
-        assert_eq!(word_keys("까").as_deref(), Some("jkf"));
-        assert_eq!(word_keys("있어").as_deref(), Some("jdqjv"));
-        assert_eq!(word_keys("깎").as_deref(), Some("jkfea"));
-        assert_eq!(word_keys("부").as_deref(), Some(";r"));
-        assert_eq!(word_keys("사").as_deref(), Some(",f"));
-        assert_eq!(word_keys("워").as_deref(), Some("j.v"));
-        assert_eq!(word_keys("파").as_deref(), Some("/f"));
+        assert_eq!(word_keys("학교").as_deref(), Some("gjod;"));
+        assert_eq!(word_keys("과일").as_deref(), Some("dwjfki"));
+        assert_eq!(word_keys("까").as_deref(), Some("fdj"));
+        assert_eq!(word_keys("있어").as_deref(), Some("fkcfy"));
+        assert_eq!(word_keys("깎").as_deref(), Some("fdjo;"));
+        assert_eq!(word_keys("부").as_deref(), Some("au"));
+        assert_eq!(word_keys("사").as_deref(), Some("sj"));
+        assert_eq!(word_keys("워").as_deref(), Some("fzy"));
+        assert_eq!(word_keys("파").as_deref(), Some("bj"));
+    }
+
+    #[test]
+    fn mirrored_roles_and_fixed_positions() {
+        assert_eq!(key_label('s'), Some("ㅅ"));
+        assert_eq!(key_label('c'), Some("ㅠ/ㅆ"));
+        assert_eq!(key_label(' '), Some("Space"));
+        assert_eq!(key_label('l'), None);
+        assert_eq!(key_label('z'), Some("./ㅜ"));
+        assert_eq!(key_label('.'), Some("ㅐ/ㄴ"));
     }
 
     #[test]

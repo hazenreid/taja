@@ -281,7 +281,7 @@ mod tests {
         let keys = l.words.iter().fold(0, |m, w| m | w.mask);
         assert_eq!(keys.count_ones(), 29);
         let w = l.words.iter().find(|w| w.text == "학교").unwrap();
-        assert_eq!(w.keys, "hfeka");
+        assert_eq!(w.keys, "gjod;");
         assert_eq!(w.weight, 3.0);
     }
 

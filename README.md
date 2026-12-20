@@ -14,7 +14,7 @@ cargo run --release                     # 기본 레이아웃 (저장소의 layo
 cargo run --release -- --layout qwerty  # QWERTY
 cargo run --release -- --layout mine    # 레이아웃 폴더의 mine.txt
 cargo run --release -- --lang ko        # 한글 (두벌식)
-cargo run --release -- --lang cham      # 한글 (Atreus 참신세벌식 v18)
+cargo run --release -- --lang cham      # 한글 (Atreus 미러 참신세벌식 v18)
 cargo run --release -- --reset          # 진도를 지우고 처음부터 (한글은 --lang ko --reset)
 cargo run --release -- --help           # 옵션 보기
 ```
@@ -292,9 +292,9 @@ cargo test
 기능 기획과 레이아웃·연습 방식에 대한 결정은 직접 했고, 코드와 테스트, 문서 작성은 Claude Code가 했습니다.
 각 커밋의 `Co-Authored-By: Claude` 표시로 어느 변경을 Claude가 함께 작성했는지 볼 수 있습니다.
 
-## Atreus 참신세벌식 v18
+## Atreus 미러 참신세벌식 v18
 
-`hazenreid/keeb`의 참신세벌식 QMK 배열 전용 연습 모드입니다. 기존 영어/두벌식은 그대로 유지됩니다.
+`hazenreid/keeb`의 미러 참신세벌식 QMK 배열 전용 연습 모드입니다. 기존 영어/두벌식은 그대로 유지됩니다.
 
 1. keeb의 main 펌웨어를 빌드하고 플래시합니다.
 2. QMK에서 RAISE를 한 번 누른 후 오른쪽 안쪽 SYNC를 눌러 **raw practice** 모드로 들어갑니다.
@@ -310,9 +310,13 @@ taja --lang cham --epub ~/Books/example.epub
 taja --lang cham --epub-info ~/Books/example.epub
 ```
 
-- 29개 자모 위치, 기존 물리적 Space 위치, ㅅ의 쉼표 위치와 동일한 배열.
+- 29개 자모 위치, 물리적 L에 Space, S에 초성 ㅅ, C에 ㅠ/ㅆ. 중앙 ^/@는 그대로.
+- 초성 중심 왼손, 중성·종성 중심 오른손. 기존 보조 모음/공유 ㅋ 예외를 유지하고
+  ㅠ/ㅆ만 왼손으로 옮겼습니다. 모든 현대 음절의 대표 경로는 Shift 없이 가능합니다.
+- 새 배열의 적응형 연습 진도는 `atreus-cham-v18-mirror-ko` 프로필로 저장합니다.
+  기존 참신세벌식 프로필은 덮어쓰지 않습니다. EPUB 읽기 위치는 이어서 사용합니다.
 - 한글 11,172개 현대 완성형 음절에 대한 대표 입력 순서 및 중간 조합 표시.
-- 왼손 키의 중성/종성 표기, 오른손의 초성/보조 모음 표기. 1.5초 힌트.
+- 오른손 키의 중성/종성 표기, 왼손의 초성/보조 모음 표기. 1.5초 힌트.
 - 기존 국립국어원 A·B·C등급 단어 목록을 사용합니다. 빈도는 해당 목록의 가중 빈도입니다.
 - 1단계: 키 위치 익히기. 2단계: 빈도 상위 200개 트라이그램 순서대로 연습.
   30%의 빈도 가중 숙련도를 달성하면 3단계로 이동합니다.
@@ -329,3 +333,4 @@ taja --lang cham --epub-info ~/Books/example.epub
 
 펌웨어의 일반 한글 모드는 OS의 두벌식 입력 소스를 사용하며, 연습 모드는 다릅니다.
 연습 모드가 합성 입력을 보내지 않으므로 taja는 실제 물리 키의 입력 간격을 측정할 수 있습니다.
+

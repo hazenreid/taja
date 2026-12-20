@@ -125,7 +125,7 @@ impl Layout {
     /// trainable letter; punctuation identifiers are real keys in this layout.
     pub fn cham() -> Self {
         Self {
-            name: "atreus-cham-v18".to_string(),
+            name: "atreus-cham-v18-mirror".to_string(),
             keys: [
                 ['q','w','e','r','t','y','u','i','o','p'],
                 ['a','s','d','f','g','h','j','k',BLANK,';'],
@@ -183,7 +183,7 @@ impl Layout {
             .iter()
             .map(|r| {
                 r.iter()
-                    .map(|&c| if c == BLANK { if self.name == "atreus-cham-v18" { '_' } else { EMPTY_MARK } } else { c })
+                    .map(|&c| if c == BLANK { if self.name == "atreus-cham-v18-mirror" { '_' } else { EMPTY_MARK } } else { c })
                     .collect()
             })
             .collect()

@@ -112,10 +112,10 @@ mod tests {
     }
 
     #[test]
-    fn cham_practices_auxiliary_vowel_and_punctuation_positions() {
+    fn cham_practices_mirrored_auxiliary_and_consonant_positions() {
         let mut rng = StdRng::seed_from_u64(3);
-        let allowed = ['j', 'k', 'f', 'v', '.', ',', ';', '/'];
-        for focus in ['.', ',', ';', '/'] {
+        let allowed = ['f', 'd', 'j', 'y', 'z', 's', 'a', 'b'];
+        for focus in ['z', 's', 'a', 'b'] {
             for _ in 0..10 {
                 let (text, keys) = generate(Lang::Cham, &mut rng, &allowed, Some(focus)).unwrap();
                 assert_eq!(Lang::Cham.keys_of(&text).as_deref(), Some(keys.as_str()));

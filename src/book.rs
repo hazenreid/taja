@@ -1027,7 +1027,7 @@ mod tests {
     #[test]
     fn cham_epub_target_uses_raw_hangul_and_literal_ascii() {
         let t = make_target(Lang::Cham, &['까', '워', ' ', 'A', ',']);
-        assert_eq!(t.keys.iter().collect::<String>(), "jkfj.v A,");
+        assert_eq!(t.keys.iter().collect::<String>(), "fdjfzy A,");
         assert_eq!(t.units.iter().map(|u| u.ch).collect::<String>(), "까워 A,");
         assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));
     }
