@@ -196,8 +196,9 @@ pub struct Profile {
     /// 새 학습 단계와 단어 내부 입력 패턴 기록 (이전 JSON과 호환).
     #[serde(default)]
     pub pattern_training: bool,
-    #[serde(default)]
-    pub cham_general_training: bool,
+    // Read older optimized-Korean profiles without resetting phase 3.
+    #[serde(default, alias = "cham_general_training")]
+    pub general_training: bool,
     #[serde(default)]
     pub trigrams: HashMap<String, TrigramStats>,
     #[serde(default)]
@@ -232,7 +233,7 @@ impl Profile {
             history: Vec::new(),
             weak_pairs: Vec::new(),
             pattern_training: false,
-            cham_general_training: false,
+            general_training: false,
             trigrams: HashMap::new(),
             pattern_lines: VecDeque::new(),
             start_len: plan.start_len,
@@ -331,7 +332,7 @@ impl Profile {
     /// 전체 키를 유지하면서 패턴 연습 단계로 전환하거나 목표 속도를 올립니다.
     pub fn enter_pattern_training(&mut self, wpm: f64) {
         self.pattern_training = true;
-        self.cham_general_training = false;
+        self.general_training = false;
         self.target_wpm = Some(wpm);
         self.unlocked = self.order.len();
         self.pattern_lines.clear();
@@ -428,6 +429,19 @@ mod tests {
     fn profile() -> Profile {
         let l = Layout::qwerty();
         Profile::new(&l, &make_plan(&l, &WordList::english()))
+    }
+
+    #[test]
+    fn reads_previous_general_training_flag_and_saves_new_name() {
+        let mut value = serde_json::to_value(profile()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("general_training");
+        obj.insert("cham_general_training".into(), serde_json::json!(true));
+        let p: Profile = serde_json::from_value(value).unwrap();
+        assert!(p.general_training);
+        let saved = serde_json::to_value(p).unwrap();
+        assert_eq!(saved["general_training"], serde_json::json!(true));
+        assert!(saved.get("cham_general_training").is_none());
     }
 
     #[test]

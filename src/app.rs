@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::hangul;
 use crate::corpus::Ngrams;
-use crate::trigram::{Trainer, CHAM_MASTERY_GOAL, MASTERY_GOAL};
+use crate::trigram::{Trainer, KO_MASTERY_GOAL, MASTERY_GOAL};
 use crate::layout::Layout;
 use crate::layout::cost::{finger_name, row_name};
 use crate::lesson::{Lesson, Outcome};
@@ -32,7 +32,6 @@ pub const HINT_DELAY: Duration = Duration::from_millis(1500);
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
 const KO_SYNC_WARNING: &str = "Start in English, then tap LOWER + LANG (SYNC)";
-const CHAM_SYNC_WARNING: &str = "Use English input: tap RAISE, then SYNC for raw practice";
 
 pub struct App {
     pub layout: Layout,
@@ -121,11 +120,11 @@ impl App {
     }
 
     pub fn uses_three_phase(&self) -> bool {
-        self.lang() == Lang::Cham || (self.lang() == Lang::Ko && self.layout.is_atreus_ko())
+        self.lang() == Lang::Ko && self.layout.is_atreus_ko()
     }
 
     pub fn pattern_goal(&self) -> f64 {
-        if self.uses_three_phase() { CHAM_MASTERY_GOAL } else { MASTERY_GOAL }
+        if self.uses_three_phase() { KO_MASTERY_GOAL } else { MASTERY_GOAL }
     }
 
     pub fn pattern_mastery(&self) -> f64 {
@@ -137,7 +136,7 @@ impl App {
         self.focus_trigrams.clear();
         if self.profile.pattern_training {
             let items = if self.uses_three_phase() {
-                let general = self.profile.cham_general_training;
+                let general = self.profile.general_training;
                 self.focus_trigrams = if general {
                     self.trainer.weakest_focus(&self.profile.trigrams, self.targets)
                 } else {
@@ -187,9 +186,9 @@ impl App {
             return Some("All keys passed! Trigram training started".into());
         }
         if self.uses_three_phase() {
-            if !self.profile.cham_general_training {
+            if !self.profile.general_training {
                 if self.pattern_mastery() >= self.pattern_goal() {
-                    self.profile.cham_general_training = true;
+                    self.profile.general_training = true;
                     self.profile.pattern_lines.clear();
                     return Some("Core trigram goal reached! General practice started".into());
                 }
@@ -265,9 +264,7 @@ impl App {
 
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
-            let warning = if self.lang() == Lang::Cham {
-                CHAM_SYNC_WARNING
-            } else if self.lang() == Lang::Ko && self.layout.is_atreus_ko() {
+            let warning = if self.lang() == Lang::Ko && self.layout.is_atreus_ko() {
                 KO_SYNC_WARNING
             } else {
                 IME_WARNING
@@ -275,7 +272,7 @@ impl App {
             self.message = Some(warning.to_string());
             return;
         }
-        if [IME_WARNING, KO_SYNC_WARNING, CHAM_SYNC_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
+        if [IME_WARNING, KO_SYNC_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
             self.message = None;
         }
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
@@ -331,8 +328,8 @@ impl App {
         let base = k.to_ascii_lowercase();
         let press = match (self.lang(), k.is_ascii_uppercase()) {
             (Lang::En, _) => String::new(),
-            (Lang::Ko | Lang::Cham, true) => format!("Shift + {base}, "),
-            (Lang::Ko | Lang::Cham, false) => format!("{base}, "),
+            (Lang::Ko, true) => format!("Shift + {base}, "),
+            (Lang::Ko, false) => format!("{base}, "),
         };
         match self.layout.position(base) {
             Some((r, c)) => format!("'{}' ({press}{}, {})", self.label(k), finger_name(c), row_name(r)),
@@ -344,7 +341,7 @@ impl App {
     pub fn speed(&self, wpm: f64) -> String {
         match self.lang() {
             Lang::En => format!("{wpm:.0} WPM"),
-            Lang::Ko | Lang::Cham => format!("{:.0} KPM", wpm * 5.0),
+            Lang::Ko => format!("{:.0} KPM", wpm * 5.0),
         }
     }
 
@@ -362,7 +359,7 @@ mod tests {
     use std::time::Duration;
 
     fn app_for(words: WordList, name: &str) -> (App, PathBuf) {
-        let layout = if words.lang == Lang::Cham { Layout::cham() } else { Layout::qwerty() };
+        let layout = Layout::qwerty();
         let profile = Profile::new(&layout, &make_plan(&layout, &words));
         let dir = std::env::temp_dir().join(format!("taja-app-{name}-{}", std::process::id()));
         let targets = Targets {
@@ -503,6 +500,37 @@ mod tests {
         let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
         assert!(loaded.pattern_training);
         assert_eq!(loaded.target_wpm, Some(30.0));
+        assert_eq!(loaded.trigrams, app.profile.trigrams);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn optimized_korean_keeps_three_phase_progress() {
+        let layout = Layout::atreus_ko();
+        let words = WordList::korean();
+        let mut profile = Profile::new(&layout, &make_plan(&layout, &words));
+        profile.enter_pattern_training(25.0);
+        let dir = std::env::temp_dir().join(format!("taja-ko-phases-{}", std::process::id()));
+        let mut app = App::new(layout, words, profile,
+            Targets { wpm: 25.0, accuracy: 0.95 }, dir.join("p.json"), None);
+        assert!(app.uses_three_phase());
+        assert_eq!(app.pattern_goal(), 0.30);
+        assert!(!app.profile.general_training);
+        assert!(app.raise_if_all_passed().is_none());
+        let patterns: Vec<String> = app.trainer.pattern_keys().map(str::to_owned).collect();
+        for keys in patterns {
+            for _ in 0..30 {
+                app.profile.record_trigram(keys.clone(), crate::trigram::TrigramSample {
+                    ms: Some(200), clean: true,
+                });
+            }
+        }
+        assert!(app.raise_if_all_passed().unwrap().contains("General practice"));
+        assert!(app.profile.general_training);
+        assert_eq!(app.profile.unlocked, app.profile.order.len());
+        app.save();
+        let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
+        assert!(loaded.general_training);
         assert_eq!(loaded.trigrams, app.profile.trigrams);
         let _ = std::fs::remove_dir_all(dir);
     }

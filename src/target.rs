@@ -95,14 +95,14 @@ mod tests {
     }
 
     #[test]
-    fn cham_units_use_physical_positions() {
-        let t = Target::from_items_for(Lang::Cham, &[item("까워", "fdjfzy"), item("사", "sj")]);
-        assert_eq!(t.keys.iter().collect::<String>(), "fdjfzy sj");
-        assert_eq!((t.units[1].start, t.units[1].end), (3, 6));
-        assert_eq!(t.typed_form(&t.units[0], 2), Some('ㄲ'));
-        assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));
-        assert_eq!(t.typed_form(&t.units[1], 6), Some('워'));
-        assert_eq!(t.typed_form(&t.units[3], 8), Some('ㅅ'));
+    fn korean_units_use_shift_and_compound_vowels() {
+        let t = Target::from_items_for(Lang::Ko, &[item("까워", "Rkdnj"), item("사", "tk")]);
+        assert_eq!(t.keys.iter().collect::<String>(), "Rkdnj tk");
+        assert_eq!((t.units[1].start, t.units[1].end), (2, 5));
+        assert_eq!(t.typed_form(&t.units[0], 1), Some('ㄲ'));
+        assert_eq!(t.typed_form(&t.units[1], 4), Some('우'));
+        assert_eq!(t.typed_form(&t.units[1], 5), Some('워'));
+        assert_eq!(t.typed_form(&t.units[3], 7), Some('ㅅ'));
     }
 
     #[test]

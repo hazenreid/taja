@@ -539,7 +539,7 @@ impl BookApp {
     fn speed(&self, wpm: f64) -> String {
         match self.lang {
             Lang::En => format!("{wpm:.0} WPM"),
-            Lang::Ko | Lang::Cham => format!("{:.0} KPM", wpm * 5.0),
+            Lang::Ko => format!("{:.0} KPM", wpm * 5.0),
         }
     }
 }
@@ -712,7 +712,7 @@ fn draw(f: &mut Frame, app: &BookApp) {
                 if c == COLS / 2 { spans.push(Span::raw("  ")); }
                 if let Some(ch) = app.layout.key_at(r, c) {
                     let label = app.lang.key_label(ch);
-                    let cell = keyboard_cell(app.lang, &label);
+                    let cell = keyboard_cell(&label);
                     let style = if hint == Some(ch) {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
                     } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
@@ -724,19 +724,13 @@ fn draw(f: &mut Frame, app: &BookApp) {
                     let style = if matches!(label, "Space" | "SP") && hint == Some(' ') {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
                     } else { Style::new().fg(Color::DarkGray) };
-                    spans.push(Span::styled(keyboard_cell(app.lang, label), style));
+                    spans.push(Span::styled(keyboard_cell(label), style));
                 }
                 spans.push(Span::raw(" "));
             }
             rows.push(Line::from(spans));
         }
-        let hangul_unit = app.target.units.iter()
-            .find(|u| u.start <= app.lesson.pos && app.lesson.pos < u.end)
-            .is_some_and(|u| hangul::is_syllable(u.ch));
         let title = match hint {
-            Some(_) if app.lang == Lang::Cham && hangul_unit => " Keyboard · highlighted Hangul position ".to_string(),
-            Some(c) if app.lang == Lang::Cham && !hangul_unit =>
-                format!(" Keyboard · literal {c} (English/symbol layer) "),
             Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
             Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
             _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
@@ -1030,11 +1024,11 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn cham_epub_target_uses_raw_hangul_and_literal_ascii() {
-        let t = make_target(Lang::Cham, &['까', '워', ' ', 'A', ',']);
-        assert_eq!(t.keys.iter().collect::<String>(), "fdjfzy A,");
+    fn korean_epub_target_uses_native_hangul_and_literal_ascii() {
+        let t = make_target(Lang::Ko, &['까', '워', ' ', 'A', ',']);
+        assert_eq!(t.keys.iter().collect::<String>(), "Rkdnj A,");
         assert_eq!(t.units.iter().map(|u| u.ch).collect::<String>(), "까워 A,");
-        assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));
+        assert_eq!(t.typed_form(&t.units[1], 4), Some('우'));
     }
 
 }

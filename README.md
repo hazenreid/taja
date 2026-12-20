@@ -15,7 +15,6 @@ cargo run --release -- --layout qwerty  # QWERTY
 cargo run --release -- --layout mine    # 레이아웃 폴더의 mine.txt
 cargo run --release -- --lang ko        # 한글 (Atreus 최적화 두벌식)
 cargo run --release -- --lang ko --layout mine # 기존 영문 배열의 두벌식 매핑
-cargo run --release -- --lang cham      # 이전 세벌식 펌웨어 전용
 cargo run --release -- --reset          # 진도를 지우고 처음부터 (한글은 --lang ko --reset)
 cargo run --release -- --help           # 옵션 보기
 ```
@@ -44,7 +43,7 @@ cargo run --release -- --help           # 옵션 보기
 
 옵션:
 
-- `--lang en|ko|cham`: 연습할 언어 (기본 en)
+- `--lang en|ko`: 연습할 언어 (기본 en)
 - `--target-wpm 30`: 키별 시작 목표 속도 (기본 30, 한글은 ×5 해서 150 KPM으로 표시).
   모든 키를 통과해서 목표가 오른 뒤에는 진도 파일에 저장된 목표를 씀
 - `--target-acc 90`: 키별 목표 정확도 % (기본 90)
@@ -60,7 +59,6 @@ DRM 없는 로컬 EPUB의 본문을 책 순서대로 입력합니다. 일반 EPU
 ```sh
 taja --epub /path/to/book.epub
 taja --epub /path/to/book.epub --lang ko
-taja --epub /path/to/book.epub --lang cham
 taja --epub /path/to/book.epub --reset
 taja --epub-info /path/to/book.epub      # 추출 및 진도 진단 (한글은 --lang ko)
 # 개발 중: cargo run --release -- --epub /path/to/book.epub
@@ -312,47 +310,9 @@ LOWER → LANG으로 영문 배열에 복귀합니다. 별도의 연습 전용 �
 기존 프로필은 덮어쓰지 않고 `atreus-ko-ko.json`에 기록합니다.
 EPUB도 `--lang ko`로 사용할 수 있습니다.
 
-## Atreus 미러 참신세벌식 v18 (이전 펌웨어 전용)
-
-현재 keeb main은 위의 두벌식으로 바뀌었습니다. 아래는 기존 세벌식 펌웨어 전용 사용법입니다.
-
-`hazenreid/keeb`의 미러 참신세벌식 QMK 배열 전용 연습 모드입니다. 이전 펌웨어를 사용한다면 그대로 연습할 수 있습니다.
-
-1. keeb의 main 펌웨어를 빌드하고 플래시합니다.
-2. QMK에서 RAISE를 한 번 누른 후 오른쪽 안쪽 SYNC를 눌러 **raw practice** 모드로 들어갑니다.
-   기존에 한글 모드였다면 펌웨어가 Ctrl+Space로 영어 입력 소스로 전환합니다.
-   OS 입력 소스는 US/QWERTY 영어로 맞춥니다.
-3. `taja --lang cham`을 실행합니다. 레이아웃은 자동 선택됩니다.
-4. 끝나면 다시 RAISE → SYNC (또는 SYNC만)로 영어 배열로 돌아갑니다.
-   LANG을 누르면 일반 한글 모드로 전환됩니다.
-
-```sh
-taja --lang cham
-taja --lang cham --epub ~/Books/example.epub
-taja --lang cham --epub-info ~/Books/example.epub
-```
-
-- 29개 자모 위치, 물리적 L에 Space, S에 초성 ㅅ, C에 ㅠ/ㅆ. 중앙 ^/@는 그대로.
-- 초성 중심 왼손, 중성·종성 중심 오른손. 기존 보조 모음/공유 ㅋ 예외를 유지하고
-  ㅠ/ㅆ만 왼손으로 옮겼습니다. 모든 현대 음절의 대표 경로는 Shift 없이 가능합니다.
-- 새 배열의 적응형 연습 진도는 `atreus-cham-v18-mirror-ko` 프로필로 저장합니다.
-  기존 참신세벌식 프로필은 덮어쓰지 않습니다. EPUB 읽기 위치는 이어서 사용합니다.
-- 한글 11,172개 현대 완성형 음절에 대한 대표 입력 순서 및 중간 조합 표시.
-- 오른손 키의 중성/종성 표기, 왼손의 초성/보조 모음 표기. 1.5초 힌트.
-- 기존 국립국어원 A·B·C등급 단어 목록을 사용합니다. 빈도는 해당 목록의 가중 빈도입니다.
 - 1단계: 키 위치 익히기. 2단계: 빈도 상위 200개 트라이그램 순서대로 연습.
-  30%의 빈도 가중 숙련도를 달성하면 3단계로 이동합니다.
-  3단계: 일반 단어 65%, 취약 트라이그램 포함 단어 35%를 목표 비율로 혼합.
-  최근 5줄의 목표 속도/정확도와 30% 가중 숙련도가 충족되면 목표 속도를 5 WPM
+  30% 빈도 가중 숙련도를 달성하면 3단계로 이동합니다.
+- 3단계: 일반 단어 65%, 취약 트라이그램 포함 단어 35%를 목표로 혼합합니다.
+  최근 5줄의 목표 속도/정확도와 30% 가중 숙련도를 충족하면 목표 속도를 5 WPM
   (25 KPM) 올리고 2단계부터 이어갑니다. 개별 키 통과 조건은 1단계에만 적용합니다.
 - 모든 단계에서 실제 누른 키의 단어 내부 트라이그램을 기록하며 비대상 패턴도 기록합니다.
-- 기존 영어 및 두벌식 진도와 분리하며 EPUB 읽기 위치도 별도로 저장합니다.
-- 연습은 음절별 대표 입력 순서를 요구합니다. 실제 펌웨어에서 허용하는 대체 조합이더라도
-  지정된 키 순서와 다르면 연습 중 오타로 처리됩니다. 옛한글은 지원하지 않습니다.
-- EPUB에 포함된 영문은 문자 그대로 입력합니다. 물리적으로 L은 Space이므로 영어 L/l
-  등의 입력은 SYNC로 일반 영어 배열에 잠깐 돌아갔다가 다시 RAISE → SYNC로 진입합니다.
-  쉼표·마침표·슬래시 등은 해당 위치 또는 심볼 레이어를 사용합니다.
-
-펌웨어의 일반 한글 모드는 OS의 두벌식 입력 소스를 사용하며, 연습 모드는 다릅니다.
-연습 모드가 합성 입력을 보내지 않으므로 taja는 실제 물리 키의 입력 간격을 측정할 수 있습니다.
-

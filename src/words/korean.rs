@@ -16,13 +16,13 @@ const BLOCKED: [&str; 8] = ["씨발", "시발", "개새", "새끼", "좆", "병�
 
 /// (화면 글자, 누를 키). 자음이나 모음이 하나도 안 열렸으면 None.
 pub fn generate(lang: Lang, rng: &mut impl Rng, allowed: &[char], focus: Option<char>) -> Option<(String, String)> {
-    let parts = lang.parts(allowed);
+    let parts = hangul::parts(allowed);
     if parts.cho.is_empty() || parts.jung.is_empty() {
         return None;
     }
     let focus = focus.filter(|f| allowed.contains(f));
     for _ in 0..60 {
-        let text = random_word(lang, rng, &parts);
+        let text = random_word(rng, &parts);
         if BLOCKED.iter().any(|b| text.contains(b)) {
             continue;
         }
@@ -35,7 +35,7 @@ pub fn generate(lang: Lang, rng: &mut impl Rng, allowed: &[char], focus: Option<
     match focus {
         Some(f) => with_key(lang, rng, &parts, f),
         None => {
-            let text = random_word(lang, rng, &parts);
+            let text = random_word(rng, &parts);
             lang.keys_of(&text).map(|keys| (text, keys))
         }
     }
@@ -44,7 +44,7 @@ pub fn generate(lang: Lang, rng: &mut impl Rng, allowed: &[char], focus: Option<
 /// Find a constructible syllable containing the focus key in any role,
 /// including a two-key initial/final or right-hand compound vowel.
 fn with_key(lang: Lang, rng: &mut impl Rng, p: &Parts, key: char) -> Option<(String, String)> {
-    let (cho, jung, jong) = lang.hangul_tables();
+    let (cho, jung, jong) = (&hangul::CHO_KEYS, &hangul::JUNG_KEYS, &hangul::JONG_KEYS);
     let pick = |rng: &mut _, v: &[usize]| v[rand::Rng::random_range(rng, 0..v.len())];
     let c: Vec<_> = p.cho.iter().copied().filter(|&i| cho[i].contains(key)).collect();
     let v: Vec<_> = p.jung.iter().copied().filter(|&i| jung[i].contains(key)).collect();
@@ -62,8 +62,8 @@ fn with_key(lang: Lang, rng: &mut impl Rng, p: &Parts, key: char) -> Option<(Str
     lang.keys_of(&text).map(|keys| (text, keys))
 }
 
-fn random_word(lang: Lang, rng: &mut impl Rng, p: &Parts) -> String {
-    let (_, vowel_keys, _) = lang.hangul_tables();
+fn random_word(rng: &mut impl Rng, p: &Parts) -> String {
+    let vowel_keys = &hangul::JUNG_KEYS;
     let n = pick_weighted(rng, &SYLLABLE_COUNTS).unwrap_or(2);
     (0..n)
         .map(|_| {
@@ -112,13 +112,13 @@ mod tests {
     }
 
     #[test]
-    fn cham_practices_mirrored_auxiliary_and_consonant_positions() {
+    fn native_shift_and_compound_vowel_keys_are_constructible() {
         let mut rng = StdRng::seed_from_u64(3);
-        let allowed = ['f', 'd', 'j', 'y', 'z', 's', 'a', 'b'];
-        for focus in ['z', 's', 'a', 'b'] {
+        let allowed = ['r', 'R', 'k', 'h', 'd', 'n', 'j', 's'];
+        for focus in ['R', 'n', 'j'] {
             for _ in 0..10 {
-                let (text, keys) = generate(Lang::Cham, &mut rng, &allowed, Some(focus)).unwrap();
-                assert_eq!(Lang::Cham.keys_of(&text).as_deref(), Some(keys.as_str()));
+                let (text, keys) = generate(Lang::Ko, &mut rng, &allowed, Some(focus)).unwrap();
+                assert_eq!(Lang::Ko.keys_of(&text).as_deref(), Some(keys.as_str()));
                 assert!(keys.contains(focus));
                 assert!(keys.chars().all(|k| allowed.contains(&k)));
             }

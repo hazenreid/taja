@@ -20,7 +20,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // 연습 칸: 테두리 2 + 위아래 여백 2 + 목표 줄 + (한글만) 조합 줄. 알림은 맨 아래 상태 줄에.
     let practice_height = match app.lang() {
         Lang::En => 5,
-        Lang::Ko | Lang::Cham => 6,
+        Lang::Ko => 6,
     };
     let h = Heights::fit(f.area().height, practice_height);
     let [header, practice, keyboard, progress, footer] = Split::vertical([
@@ -220,7 +220,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .padding(Padding::vertical(1))
         .title(if app.uses_three_phase() {
-            if app.profile.cham_general_training { " Phase 3 · General practice " }
+            if app.profile.general_training { " Phase 3 · General practice " }
             else if app.profile.pattern_training { " Phase 2 · Trigram practice " }
             else { " Phase 1 · Key positions " }
         } else if app.profile.pattern_training { " Trigram Practice " } else { " Practice " })
@@ -248,7 +248,7 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
             match app.layout.key_at(r, c) {
                 Some(ch) => {
                     let label = app.label(ch);
-                    let cell = keyboard_cell(app.lang(), &label);
+                    let cell = keyboard_cell(&label);
                     spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
                 }
                 None => {
@@ -256,7 +256,7 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
                     let style = if matches!(label, "Space" | "SP") && next == Some(' ') {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
                     } else { Style::new().fg(Color::DarkGray) };
-                    spans.push(Span::styled(keyboard_cell(app.lang(), label), style));
+                    spans.push(Span::styled(keyboard_cell(label), style));
                 }
             }
             spans.push(Span::raw(" "));
@@ -298,7 +298,7 @@ fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: W
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
-    // Cham intentionally has no individual-key bars. Phase 1 still uses the
+    // Three-phase practice has no individual-key bars. Phase 1 still uses the
     // measured key stats internally, shown by keyboard colors and focus.
     if app.uses_three_phase() {
         let line = if app.profile.pattern_training {
@@ -319,7 +319,7 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.profile.word_starts();
     let speed_factor = match app.lang() {
         Lang::En => 1.0,
-        Lang::Ko | Lang::Cham => 5.0,
+        Lang::Ko => 5.0,
     };
     let passed = |k: char| app.profile.stats(k).is_some_and(|s| s.mastered(app.targets, ws));
 
@@ -405,7 +405,7 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
 
     let title = match app.lang() {
         Lang::En => " Per-key progress (WPM · accuracy) ",
-        Lang::Ko | Lang::Cham => " Per-key progress (KPM · accuracy) ",
+        Lang::Ko => " Per-key progress (KPM · accuracy) ",
     };
     let block = Block::new().borders(Borders::ALL).title(title);
     f.render_widget(Paragraph::new(lines).block(block), area);

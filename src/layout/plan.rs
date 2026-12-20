@@ -3,7 +3,7 @@
 use super::cost::{cost, finger};
 use super::Layout;
 use crate::corpus::{Ngrams, SPACE};
-use crate::words::{Lang, WordList, key_bit, mask_of};
+use crate::words::{WordList, key_bit, mask_of};
 
 /// 시작 키를 찾을 때 단계마다 남겨 두는 조합 수.
 const BEAM_WIDTH: usize = 300;
@@ -165,18 +165,6 @@ pub fn make_plan_with(layout: &Layout, words: &WordList, ngrams: &Ngrams) -> Pla
         let mut best: Option<(usize, f64)> = None;
         for (i, &ch) in remaining.iter().enumerate() {
             let next = unlocked | key_bit(ch).unwrap();
-            if words.lang == Lang::Cham {
-                let allowed: Vec<char> = order.iter().copied().chain([ch]).collect();
-                let parts = words.lang.parts(&allowed);
-                let (cho, jung, jong) = words.lang.hangul_tables();
-                let usable = !parts.cho.is_empty() && !parts.jung.is_empty()
-                    && (parts.cho.iter().any(|&i| cho[i].contains(ch))
-                        || parts.jung.iter().any(|&i| jung[i].contains(ch))
-                        || parts.jong.iter().any(|&i| jong[i].contains(ch)));
-                if !usable {
-                    continue;
-                }
-            }
             let gain: f64 = tris
                 .iter()
                 .filter(|&&(m, _)| m & !next == 0 && m & !unlocked != 0)
@@ -210,19 +198,12 @@ mod tests {
     }
 
     #[test]
-    fn cham_plan_opens_all_physical_positions() {
-        let plan = make_plan(&Layout::cham(), &WordList::cham());
-        assert_eq!(plan.order.len(), 29);
-        assert_eq!(mask_of(plan.order.iter().copied()).count_ones(), 29);
-        for n in plan.start_len..=plan.order.len() {
-            let allowed = &plan.order[..n];
-            let p = Lang::Cham.parts(allowed);
-            assert!(!p.cho.is_empty() && !p.jung.is_empty());
-            let (c, v, f) = Lang::Cham.hangul_tables();
-            let k = allowed[n - 1];
-            assert!(p.cho.iter().any(|&i| c[i].contains(k))
-                || p.jung.iter().any(|&i| v[i].contains(k))
-                || p.jong.iter().any(|&i| f[i].contains(k)));
+    fn optimized_korean_plan_opens_native_and_shift_keys() {
+        let plan = make_plan(&Layout::atreus_ko(), &WordList::korean());
+        assert_eq!(plan.order.len(), 26 + crate::hangul::SHIFT_KEYS.len());
+        assert_eq!(mask_of(plan.order.iter().copied()).count_ones() as usize, plan.order.len());
+        for key in ('a'..='z').chain(crate::hangul::SHIFT_KEYS) {
+            assert!(plan.order.contains(&key));
         }
     }
 

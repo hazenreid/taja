@@ -141,23 +141,8 @@ impl Layout {
                 (2, 4) => "@",
                 _ => "·",
             }
-        } else if self.name == "atreus-cham-v18-mirror" && (row, col) == (1, 8) {
-            "Space"
         } else {
             "·"
-        }
-    }
-
-    /// 29 raw Hangul positions. The original physical L is Space, not a
-    /// trainable letter; punctuation identifiers are real keys in this layout.
-    pub fn cham() -> Self {
-        Self {
-            name: "atreus-cham-v18-mirror".to_string(),
-            keys: [
-                ['q','w','e','r','t','y','u','i','o','p'],
-                ['a','s','d','f','g','h','j','k',BLANK,';'],
-                ['z','x','c','v','b','n','m',',','.','/'],
-            ],
         }
     }
 
@@ -215,7 +200,7 @@ impl Layout {
             .iter()
             .map(|r| {
                 r.iter()
-                    .map(|&c| if c == BLANK { if self.name == "atreus-cham-v18-mirror" { '_' } else { EMPTY_MARK } } else { c })
+                    .map(|&c| if c == BLANK { EMPTY_MARK } else { c })
                     .collect()
             })
             .collect()
@@ -241,16 +226,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn cham_has_29_physical_positions() {
-        let l = Layout::cham();
-        assert_eq!(l.iter().count(), 29);
-        assert_eq!(l.key_at(1, 8), None); // Space
-        assert_eq!(l.position(','), Some((2, 7)));
-        assert_eq!(l.position('.'), Some((2, 8)));
-        assert_eq!(l.position(';'), Some((1, 9)));
-        assert_eq!(l.rows_as_strings()[1], "asdfghjk_;");
-    }
 
     #[test]
     fn parses_qwerty() {

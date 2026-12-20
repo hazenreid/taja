@@ -9,7 +9,7 @@ pub mod line;
 
 use generator::Bigram;
 
-use crate::{cham, hangul};
+use crate::hangul;
 
 /// 영어: SCOWL 공개 단어 목록 10단계 = 가장 흔한 단어 (scripts/import_scowl.py 로 생성).
 const SCOWL: [(&str, f64); 1] = [(include_str!("../../assets/words/scowl/level10.txt"), 1.0)];
@@ -26,7 +26,6 @@ pub enum Lang {
     #[default]
     En,
     Ko,
-    Cham,
 }
 
 impl Lang {
@@ -38,14 +37,13 @@ impl Lang {
                 (w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase())).then_some(w)
             }
             Lang::Ko => hangul::word_keys(word),
-            Lang::Cham => cham::word_keys(word),
         }
     }
 
     /// Shift를 눌러야 하는 키 (레이아웃의 소문자 키 + Shift).
     pub fn shift_keys(self) -> &'static [char] {
         match self {
-            Lang::En | Lang::Cham => &[],
+            Lang::En => &[],
             Lang::Ko => &hangul::SHIFT_KEYS,
         }
     }
@@ -55,17 +53,15 @@ impl Lang {
         match self {
             Lang::En => key.to_string(),
             Lang::Ko => hangul::key_jamo(key).map_or_else(|| key.to_string(), |j| j.to_string()),
-            Lang::Cham => cham::key_label(key).map_or_else(|| key.to_string(), str::to_owned),
         }
     }
 
     pub fn is_korean(self) -> bool {
-        matches!(self, Lang::Ko | Lang::Cham)
+        self == Lang::Ko
     }
 
     pub fn syllable_keys(self, ch: char) -> Option<String> {
         match self {
-            Lang::Cham => cham::syllable_keys(ch),
             Lang::Ko => hangul::syllable_keys(ch),
             Lang::En => None,
         }
@@ -73,28 +69,8 @@ impl Lang {
 
     pub fn partial(self, ch: char, typed: usize) -> Option<char> {
         match self {
-            Lang::Cham => cham::partial(ch, typed),
             Lang::Ko => hangul::partial(ch, typed),
             Lang::En => None,
-        }
-    }
-
-    /// Canonical physical paths, used by the generator and the unlock planner.
-    pub fn hangul_tables(self) -> (&'static [&'static str; 19], &'static [&'static str; 21], &'static [&'static str; 28]) {
-        if self == Lang::Cham {
-            (&cham::CHO_KEYS, &cham::JUNG_KEYS, &cham::JONG_KEYS)
-        } else {
-            (&hangul::CHO_KEYS, &hangul::JUNG_KEYS, &hangul::JONG_KEYS)
-        }
-    }
-
-    pub fn parts(self, allowed: &[char]) -> hangul::Parts {
-        let (cho, jung, jong) = self.hangul_tables();
-        let ok = |keys: &str| keys.chars().all(|k| allowed.contains(&k));
-        hangul::Parts {
-            cho: (0..cho.len()).filter(|&i| ok(cho[i])).collect(),
-            jung: (0..jung.len()).filter(|&i| ok(jung[i])).collect(),
-            jong: (0..jong.len()).filter(|&i| ok(jong[i])).collect(),
         }
     }
 
@@ -102,7 +78,6 @@ impl Lang {
         match self {
             Lang::En => "English",
             Lang::Ko => "Korean",
-            Lang::Cham => "Korean-Cham",
         }
     }
 }
@@ -130,20 +105,14 @@ pub struct WordList {
     pub bigram: Bigram,
 }
 
-/// 기존 비트는 유지하고 참신세벌식 위치 식별 문자 ; , . / 는 52~55에 둡니다.
+/// 소문자 26개와 Shift 대문자 26개의 비트 위치.
 pub fn key_bit(ch: char) -> Option<u64> {
     if ch.is_ascii_lowercase() {
         Some(1 << (ch as u64 - 'a' as u64))
     } else if ch.is_ascii_uppercase() {
         Some(1 << (26 + ch as u64 - 'A' as u64))
     } else {
-        match ch {
-            ';' => Some(1 << 52),
-            ',' => Some(1 << 53),
-            '.' => Some(1 << 54),
-            '/' => Some(1 << 55),
-            _ => None,
-        }
+        None
     }
 }
 
@@ -161,16 +130,10 @@ pub fn char_width(c: char) -> usize {
     if hangul::is_hangul_input(c) { 2 } else { 1 }
 }
 
-/// A fixed terminal-width keyboard cell. Cham shows both vowel and coda
-/// labels, so use five columns instead of the legacy three.
-pub fn keyboard_cell(lang: Lang, label: &str) -> String {
-    if lang != Lang::Cham {
-        let padding = 3usize.saturating_sub(display_width(label));
-        let left = (padding + 1) / 2;
-        return format!("{}{label}{}", " ".repeat(left), " ".repeat(padding - left));
-    }
-    let padding = 5usize.saturating_sub(display_width(label));
-    let left = padding / 2;
+/// A fixed three-column keyboard cell for English and Korean letters.
+pub fn keyboard_cell(label: &str) -> String {
+    let padding = 3usize.saturating_sub(display_width(label));
+    let left = (padding + 1) / 2;
     format!("{}{label}{}", " ".repeat(left), " ".repeat(padding - left))
 }
 
@@ -183,10 +146,6 @@ impl WordList {
     /// 한글 단어 목록 (내장 한국어 학습용 어휘 A·B·C등급, 약 5,500개).
     pub fn korean() -> Self {
         Self::from_sources(Lang::Ko, &KO_LEARNER)
-    }
-
-    pub fn cham() -> Self {
-        Self::from_sources(Lang::Cham, &KO_LEARNER)
     }
 
     /// 각 원본 텍스트를 공백으로 나눠 읽습니다. 중복은 처음 나온 것만 남깁니다.
@@ -204,7 +163,7 @@ impl WordList {
                 };
                 let text = match lang {
                     Lang::En => keys.clone(),
-                    Lang::Ko | Lang::Cham => token.to_string(),
+                    Lang::Ko => token.to_string(),
                 };
                 if seen.insert(text.clone()) {
                     words.push(Word {
@@ -218,7 +177,7 @@ impl WordList {
         }
         let bigram = match lang {
             Lang::En => Bigram::from_words(&words),
-            Lang::Ko | Lang::Cham => Bigram::from_words(&[]),
+            Lang::Ko => Bigram::from_words(&[]),
         };
         WordList { lang, words, bigram }
     }
@@ -236,8 +195,8 @@ mod tests {
     #[test]
     fn masks() {
         assert_eq!(mask_of("ab".chars()), 0b11);
-        assert_eq!(mask_of("a;".chars()), 1 | (1u64 << 52));
-        assert_eq!(mask_of(";,. /".chars()).count_ones(), 4);
+        assert_eq!(mask_of("a;".chars()), 1);
+        assert_eq!(mask_of(";,. /".chars()).count_ones(), 0);
         assert_eq!(key_bit('A'), Some(1 << 26));
     }
 
@@ -272,16 +231,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cham_reuses_korean_words_and_all_positions() {
-        let l = WordList::cham();
-        assert!(l.words.len() > 5_000);
-        let keys = l.words.iter().fold(0, |m, w| m | w.mask);
-        assert_eq!(keys.count_ones(), 29);
-        let w = l.words.iter().find(|w| w.text == "학교").unwrap();
-        assert_eq!(w.keys, "gjod;");
-        assert_eq!(w.weight, 3.0);
-    }
 
     #[test]
     fn korean_words_are_hangul_syllables() {

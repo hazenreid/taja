@@ -8,7 +8,7 @@ use crate::corpus::Ngrams;
 use crate::progress::Targets;
 use crate::words::generator::pick_weighted;
 use crate::words::line::Item;
-use crate::words::{Lang, WordList, display_width, mask_of};
+use crate::words::{WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
@@ -16,8 +16,8 @@ const CORE_LIMIT: usize = 200;
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.6;
 pub const MASTERY_GOAL: f64 = 0.95;
-/// Cham starts general practice when 30% of core frequency is mastered.
-pub const CHAM_MASTERY_GOAL: f64 = 0.30;
+/// Optimized Korean starts general practice at 30% core mastery.
+pub const KO_MASTERY_GOAL: f64 = 0.30;
 pub const LINE_WINDOW: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +91,7 @@ impl Trainer {
     /// 말뭉치 빈도 상위 200개 중 실제 사전 단어로 칠 수 있는 패턴만 사용.
     /// 공백 패턴은 새 학습 단계에서 제외하되 기존 언락 계획은 바꾸지 않습니다.
     pub fn new(words: &WordList, order: &[char], ngrams: &Ngrams) -> Self {
-        Self::with_general(words, order, ngrams, words.lang == Lang::Cham)
+        Self::with_general(words, order, ngrams, false)
     }
 
     pub fn with_general(words: &WordList, order: &[char], ngrams: &Ngrams, general_training: bool) -> Self {
@@ -121,8 +121,8 @@ impl Trainer {
             .collect();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let core_len = candidates.len().min(CORE_LIMIT);
-        // The first 200 patterns are the core. Cham keeps other patterns
-        // too, for weakest-first selection in general practice.
+        // The first 200 patterns are the core. General practice also keeps
+        // other patterns for weakest-first selection.
         if !general_training {
             candidates.truncate(CORE_LIMIT);
         }
@@ -292,13 +292,13 @@ mod tests {
         assert!(line.iter().map(|w| display_width(&w.text)).sum::<usize>() + line.len() - 1 <= 40);
     }
     #[test]
-    fn cham_trigrams_include_auxiliary_and_consonant_positions() {
-        let words = WordList::from_sources(Lang::Cham, &[("워 사과 까", 1.0)]);
+    fn korean_trigrams_include_native_compound_vowels() {
+        let words = WordList::from_sources(Lang::Ko, &[("워 사과 까", 1.0)]);
         let n = Ngrams::from_words(&words);
-        let order = crate::layout::Layout::cham().iter().map(|p| p.2).collect::<Vec<_>>();
-        let trainer = Trainer::new(&words, &order, &n);
-        assert!(trainer.pattern_keys().any(|p| p == "fzy"));
-        assert!(trainer.pattern_keys().any(|p| p == "sjd"));
+        let order = crate::layout::Layout::atreus_ko().iter().map(|p| p.2).chain(crate::hangul::SHIFT_KEYS).collect::<Vec<_>>();
+        let trainer = Trainer::with_general(&words, &order, &n, true);
+        assert!(trainer.pattern_keys().any(|p| p == "dnj"));
+        assert!(trainer.pattern_keys().any(|p| p == "rhk"));
         let target = Targets { wpm: 30.0, accuracy: 0.9 };
         let focus = trainer.common_focus(&HashMap::new(), target);
         assert_eq!(focus.len(), 3);
