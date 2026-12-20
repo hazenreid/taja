@@ -8,6 +8,8 @@ use rand::rngs::StdRng;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::hangul;
+use crate::corpus::Ngrams;
+use crate::trigram::{Trainer, MASTERY_GOAL};
 use crate::layout::Layout;
 use crate::layout::cost::{finger_name, row_name};
 use crate::lesson::{Lesson, Outcome};
@@ -19,7 +21,7 @@ use crate::words::{Lang, WordList};
 
 pub const MIN_LINE: usize = 20;
 pub const MAX_LINE: usize = 56;
-/// 모든 키를 열고 모두 통과하면 목표 속도를 이만큼 올리고 처음부터 다시 (한글은 ×5 = 25 KPM).
+/// 패턴 연습 목표를 통과하면 목표 속도를 이만큼 올립니다 (한글은 ×5 = 25 KPM).
 pub const WPM_STEP: f64 = 5.0;
 /// 올린 목표 속도의 상한 (`--target-wpm`의 상한과 같음).
 pub const MAX_TARGET_WPM: f64 = 300.0;
@@ -45,19 +47,41 @@ pub struct App {
     pub line_width: usize,
     pub quit: bool,
     rng: StdRng,
+    trainer: Trainer,
+    pub focus_trigrams: Vec<String>,
 }
 
 impl App {
     /// `targets.wpm`은 시작 목표. 모든 키를 통과해서 올린 목표가 진도 파일에 있으면 그것을 씁니다.
+    #[cfg(test)]
     pub fn new(
+        layout: Layout,
+        words: WordList,
+        profile: Profile,
+        targets: Targets,
+        save_path: PathBuf,
+        message: Option<String>,
+    ) -> Self {
+        let ngrams = Ngrams::from_words(&words);
+        Self::new_with_ngrams(layout, words, profile, targets, save_path, message, &ngrams)
+    }
+
+    pub fn new_with_ngrams(
         layout: Layout,
         words: WordList,
         mut profile: Profile,
         targets: Targets,
         save_path: PathBuf,
         message: Option<String>,
+        ngrams: &Ngrams,
     ) -> Self {
         profile.migrate_wpm_raise(targets.wpm);
+        // 이전 버전에서 목표를 올린 프로필은 이미 전체 키를 숙달한 적이 있습니다.
+        if profile.pattern_training || profile.target_wpm.is_some() {
+            profile.pattern_training = true;
+            profile.unlocked = profile.order.len();
+        }
+        let trainer = Trainer::new(&words, &profile.order, ngrams);
         let mut app = App {
             layout,
             words,
@@ -75,6 +99,8 @@ impl App {
             line_width: MAX_LINE,
             quit: false,
             rng: StdRng::from_os_rng(),
+            trainer,
+            focus_trigrams: Vec::new(),
         };
         app.regenerate();
         app
@@ -88,8 +114,20 @@ impl App {
         self.profile.focus(self.targets)
     }
 
+    pub fn pattern_mastery(&self) -> f64 {
+        self.trainer.mastery(&self.profile.trigrams, self.targets)
+    }
+
     fn make_line(&mut self) -> Target {
         let focus = self.focus();
+        self.focus_trigrams.clear();
+        if self.profile.pattern_training {
+            self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
+            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, focus, self.line_width);
+            if !items.is_empty() {
+                return Target::from_items(&items);
+            }
+        }
         let keys = self.profile.unlocked_keys().to_vec();
         let weak: Vec<([char; 2], f64)> = self
             .profile
@@ -112,26 +150,26 @@ impl App {
         self.target = target;
     }
 
-    /// 모든 키를 열고 모두 통과했으면 목표 속도를 (통과한 목표 + 5)로 올리고 시작 키부터 다시 엽니다.
-    /// 줄을 다 쳤을 때만 확인합니다. 올렸으면 알림 메시지를 돌려줍니다.
+    /// 최초 전체 키 통과 후에는 키를 다시 잠그지 않습니다.
+    /// 패턴 단계에서는 빈도 가중 숙련도와 최근 혼합 연습 줄 성적도 확인합니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
-        if !self.all_passed() || self.targets.wpm >= MAX_TARGET_WPM {
+        if !self.all_passed() {
+            return None;
+        }
+        if !self.profile.pattern_training {
+            self.profile.enter_pattern_training(self.targets.wpm);
+            return Some("All keys passed! Trigram training started".into());
+        }
+        if self.targets.wpm >= MAX_TARGET_WPM
+            || self.pattern_mastery() < MASTERY_GOAL
+            || !self.profile.pattern_lines_pass(self.targets)
+        {
             return None;
         }
         let wpm = (self.targets.wpm + WPM_STEP).min(MAX_TARGET_WPM);
-        self.profile.raise_and_restart(wpm);
+        self.profile.enter_pattern_training(wpm);
         self.targets.wpm = wpm;
-        let keys: Vec<String> = self
-            .profile
-            .unlocked_keys()
-            .iter()
-            .map(|&k| self.label(k))
-            .collect();
-        Some(format!(
-            "All keys passed! Target raised to {}, starting over: {}",
-            self.speed(self.targets.wpm),
-            keys.join(" ")
-        ))
+        Some(format!("Target raised to {} · all keys remain open", self.speed(wpm)))
     }
 
     /// 모든 키를 열었고, 모든 키가 목표 속도·정확도를 넘었는지.
@@ -195,6 +233,9 @@ impl App {
         }
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
             self.profile.record(ch, sample);
+            if let Some((keys, trigram)) = self.lesson.trigram_sample() {
+                self.profile.record_trigram(keys, trigram);
+            }
             // 앞 키 → 이 키 연결이 약한지 기록 (틀렸으면 점수 올림, 한 번에 맞히면 깎음).
             self.profile.record_pair(prev, ch, sample.clean);
             if self.lesson.is_done() {
@@ -207,6 +248,9 @@ impl App {
         let wpm = self.lesson.wpm(now).unwrap_or(0.0);
         let acc = self.lesson.accuracy().unwrap_or(0.0);
         self.last_line = Some((wpm, acc));
+        if self.profile.pattern_training {
+            self.profile.record_pattern_line(wpm, acc);
+        }
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -378,64 +422,41 @@ mod tests {
     }
 
     #[test]
-    fn passing_every_key_raises_the_passed_target_by_five() {
+    fn all_keys_stay_open_and_pattern_mastery_gates_speed() {
         let (mut app, dir) = app_for(WordList::english(), "raise");
-        let fast = crate::progress::Sample {
-            ms: Some(100),
-            clean: true,
-            word_start: false,
-        };
-        // 모든 키를 열고 모두 통과한 상태에서 한 줄을 다 칩니다.
-        let pass_all_and_type_line = |app: &mut App| {
-            app.profile.unlocked = app.profile.order.len();
-            for k in app.profile.unlocked_keys().to_vec() {
-                for _ in 0..30 {
-                    app.profile.record(k, fast);
-                }
+        let fast = crate::progress::Sample { ms: Some(100), clean: true, word_start: false };
+        app.profile.unlocked = app.profile.order.len();
+        for k in app.profile.order.clone() {
+            for _ in 0..30 {
+                app.profile.record(k, fast);
             }
-            let mut now = Instant::now();
-            for c in app.target.keys.clone() {
-                now += Duration::from_millis(100);
-                app.type_char(c, now);
-            }
-        };
-        let start_len = app.profile.start_len;
-        assert!(start_len > 0);
-        // 시작 목표 25 → 통과하면 30, 시작 키부터 다시.
+        }
+        assert!(app.raise_if_all_passed().unwrap().contains("Trigram training"));
         assert_eq!(app.targets.wpm, 25.0);
-        pass_all_and_type_line(&mut app);
+        assert!(app.profile.pattern_training);
+        assert_eq!(app.profile.unlocked, app.profile.order.len());
+        assert!(app.raise_if_all_passed().is_none());
+        let patterns: Vec<String> = app.trainer.pattern_keys().map(str::to_owned).collect();
+        for keys in patterns {
+            for _ in 0..30 {
+                app.profile.record_trigram(keys.clone(), crate::trigram::TrigramSample {
+                    ms: Some(200), clean: true,
+                });
+            }
+        }
+        assert!(app.raise_if_all_passed().is_none());
+        for _ in 0..crate::trigram::LINE_WINDOW {
+            app.profile.record_pattern_line(60.0, 1.0);
+        }
+        assert!(app.raise_if_all_passed().unwrap().contains("Target raised to 30 WPM"));
         assert_eq!(app.targets.wpm, 30.0);
-        assert_eq!(app.profile.unlocked, start_len);
-        assert!(
-            app.message
-                .as_deref()
-                .unwrap()
-                .contains("Target raised to 30 WPM")
-        );
-        // 올린 목표는 진도 파일에 그대로 저장되므로, 시작 목표를 바꿔서 다시 실행해도 30.
-        let reopen = |start_wpm: f64| {
-            let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
-            assert_eq!(loaded.target_wpm, Some(30.0));
-            let targets = Targets {
-                wpm: start_wpm,
-                accuracy: 0.95,
-            };
-            App::new(
-                Layout::qwerty(),
-                WordList::english(),
-                loaded,
-                targets,
-                app.save_path.clone(),
-                None,
-            )
-        };
-        assert_eq!(reopen(40.0).targets.wpm, 30.0);
-        let mut again = reopen(10.0);
-        assert_eq!(again.targets.wpm, 30.0);
-        // 다시 다 통과하면 통과한 목표(30) + 5.
-        pass_all_and_type_line(&mut again);
-        assert_eq!(again.targets.wpm, 35.0);
-        assert_eq!(again.profile.target_wpm, Some(35.0));
+        assert_eq!(app.profile.unlocked, app.profile.order.len());
+        assert!(app.profile.pattern_lines.is_empty());
+        app.save();
+        let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
+        assert!(loaded.pattern_training);
+        assert_eq!(loaded.target_wpm, Some(30.0));
+        assert_eq!(loaded.trigrams, app.profile.trigrams);
         let _ = std::fs::remove_dir_all(dir);
     }
 

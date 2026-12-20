@@ -1,6 +1,7 @@
 //! 키별 속도/정확도 기록과 언락 판정.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use crate::trigram::{LINE_WINDOW, TrigramSample, TrigramStats};
 
 use serde::{Deserialize, Serialize};
 
@@ -192,11 +193,18 @@ pub struct Profile {
     /// 약한 연결: 바로 앞 키 → 이 키를 칠 때 틀린 기록. 공백은 단어 경계.
     #[serde(default)]
     pub weak_pairs: Vec<WeakPair>,
-    /// 시작 키 개수 (`order`의 앞부분). 모든 키를 통과해서 처음부터 다시 할 때 씁니다.
+    /// 새 학습 단계와 단어 내부 입력 패턴 기록 (이전 JSON과 호환).
+    #[serde(default)]
+    pub pattern_training: bool,
+    #[serde(default)]
+    pub trigrams: HashMap<String, TrigramStats>,
+    #[serde(default)]
+    pub pattern_lines: VecDeque<[f64; 2]>,
+    /// 시작 키 개수 (`order`의 앞부분). 이전 진도 파일과 호환됩니다.
     /// 예전 진도 파일에는 없어서 0이면 불러올 때 다시 계산합니다.
     #[serde(default)]
     pub start_len: usize,
-    /// 모든 키를 열고 모두 통과해서 올린 지금 목표 속도 (WPM, 통과한 목표 + 5).
+    /// 패턴 연습에서 사용 중인 목표 속도 (WPM).
     /// 없으면(아직 한 번도 다 통과하지 못했으면) 시작 목표 `--target-wpm`을 씁니다.
     #[serde(default)]
     pub target_wpm: Option<f64>,
@@ -221,6 +229,9 @@ impl Profile {
             stats: vec![KeyStats::default(); plan.order.len()],
             history: Vec::new(),
             weak_pairs: Vec::new(),
+            pattern_training: false,
+            trigrams: HashMap::new(),
+            pattern_lines: VecDeque::new(),
             start_len: plan.start_len,
             target_wpm: None,
             wpm_raise: 0.0,
@@ -314,10 +325,30 @@ impl Profile {
         }
     }
 
-    /// 목표 속도를 `wpm`으로 올리고 시작 키부터 다시 엽니다. 키별 기록과 약한 연결은 그대로.
-    pub fn raise_and_restart(&mut self, wpm: f64) {
+    /// 전체 키를 유지하면서 패턴 연습 단계로 전환하거나 목표 속도를 올립니다.
+    pub fn enter_pattern_training(&mut self, wpm: f64) {
+        self.pattern_training = true;
         self.target_wpm = Some(wpm);
-        self.unlocked = self.start_len.max(1).min(self.order.len());
+        self.unlocked = self.order.len();
+        self.pattern_lines.clear();
+    }
+
+    pub fn record_trigram(&mut self, keys: String, sample: TrigramSample) {
+        self.trigrams.entry(keys).or_default().record(sample);
+    }
+
+    pub fn record_pattern_line(&mut self, wpm: f64, accuracy: f64) {
+        self.pattern_lines.push_back([wpm, accuracy]);
+        while self.pattern_lines.len() > LINE_WINDOW {
+            self.pattern_lines.pop_front();
+        }
+    }
+
+    pub fn pattern_lines_pass(&self, t: Targets) -> bool {
+        let n = self.pattern_lines.len();
+        n >= LINE_WINDOW
+            && self.pattern_lines.iter().map(|s| s[0]).sum::<f64>() / n as f64 >= t.wpm
+            && self.pattern_lines.iter().map(|s| s[1]).sum::<f64>() / n as f64 >= t.accuracy
     }
 
     /// 예전 진도 파일은 시작 목표에 더한 양(`wpm_raise`)만 저장했습니다.
