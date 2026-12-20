@@ -519,7 +519,12 @@ impl BookApp {
     fn type_char(&mut self, c: char, now: Instant) -> Result<(), String> {
         if self.done() { return Ok(()); }
         if hangul::is_hangul_input(c) {
-            self.message = Some("Switch the OS input to English".into());
+            let warning = if self.lang == Lang::Ko && self.layout.is_atreus_ko() {
+                "Start in English, then tap LOWER + LANG (SYNC)"
+            } else {
+                "Switch the OS input to English"
+            };
+            self.message = Some(warning.into());
             return Ok(());
         }
         self.message = None;

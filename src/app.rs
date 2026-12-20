@@ -31,6 +31,8 @@ pub const HINT_DELAY: Duration = Duration::from_millis(1500);
 
 /// 상태 줄에 들어가도록 짧게 (taja가 한글을 직접 조합한다는 설명은 README에).
 const IME_WARNING: &str = "Switch the OS input to English (Han/Yeong key)";
+const KO_SYNC_WARNING: &str = "Start in English, then tap LOWER + LANG (SYNC)";
+const CHAM_SYNC_WARNING: &str = "Use English input: tap RAISE, then SYNC for raw practice";
 
 pub struct App {
     pub layout: Layout,
@@ -263,10 +265,17 @@ impl App {
 
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
-            self.message = Some(if self.uses_three_phase() { "Use English input: tap RAISE, then SYNC for raw practice".into() } else { IME_WARNING.to_string() });
+            let warning = if self.lang() == Lang::Cham {
+                CHAM_SYNC_WARNING
+            } else if self.lang() == Lang::Ko && self.layout.is_atreus_ko() {
+                KO_SYNC_WARNING
+            } else {
+                IME_WARNING
+            };
+            self.message = Some(warning.to_string());
             return;
         }
-        if self.message.as_deref() == Some(IME_WARNING) || self.message.as_deref() == Some("Use English input: tap RAISE, then SYNC for raw practice") {
+        if [IME_WARNING, KO_SYNC_WARNING, CHAM_SYNC_WARNING].iter().any(|&warning| self.message.as_deref() == Some(warning)) {
             self.message = None;
         }
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
