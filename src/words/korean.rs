@@ -2,7 +2,7 @@
 
 use rand::Rng;
 
-use super::generator::pick_weighted;
+use super::{Lang, generator::pick_weighted};
 use crate::hangul::{self, Parts};
 
 /// 음절 수별 확률 (1, 2, 3음절).
@@ -15,47 +15,55 @@ const COMMON_JONG: [usize; 8] = [1, 4, 8, 16, 17, 19, 20, 21];
 const BLOCKED: [&str; 8] = ["씨발", "시발", "개새", "새끼", "좆", "병신", "지랄", "섹스"];
 
 /// (화면 글자, 누를 키). 자음이나 모음이 하나도 안 열렸으면 None.
-pub fn generate(rng: &mut impl Rng, allowed: &[char], focus: Option<char>) -> Option<(String, String)> {
-    let parts = hangul::parts(allowed);
+pub fn generate(lang: Lang, rng: &mut impl Rng, allowed: &[char], focus: Option<char>) -> Option<(String, String)> {
+    let parts = lang.parts(allowed);
     if parts.cho.is_empty() || parts.jung.is_empty() {
         return None;
     }
     let focus = focus.filter(|f| allowed.contains(f));
     for _ in 0..60 {
-        let text = random_word(rng, &parts);
+        let text = random_word(lang, rng, &parts);
         if BLOCKED.iter().any(|b| text.contains(b)) {
             continue;
         }
-        let keys = hangul::word_keys(&text)?;
+        let keys = lang.keys_of(&text)?;
         if focus.is_none_or(|f| keys.contains(f)) {
             return Some((text, keys));
         }
     }
     // 60번 안에 집중 키가 안 나오면, 집중 키로 음절을 직접 만듭니다.
     match focus {
-        Some(f) => with_key(rng, &parts, f),
+        Some(f) => with_key(lang, rng, &parts, f),
         None => {
-            let text = random_word(rng, &parts);
-            hangul::word_keys(&text).map(|keys| (text, keys))
+            let text = random_word(lang, rng, &parts);
+            lang.keys_of(&text).map(|keys| (text, keys))
         }
     }
 }
 
-/// 집중 키를 초성(자음) 또는 중성(모음)으로 쓰는 음절 하나.
-fn with_key(rng: &mut impl Rng, p: &Parts, key: char) -> Option<(String, String)> {
-    let one = key.to_string();
+/// Find a constructible syllable containing the focus key in any role,
+/// including a two-key initial/final or right-hand compound vowel.
+fn with_key(lang: Lang, rng: &mut impl Rng, p: &Parts, key: char) -> Option<(String, String)> {
+    let (cho, jung, jong) = lang.hangul_tables();
     let pick = |rng: &mut _, v: &[usize]| v[rand::Rng::random_range(rng, 0..v.len())];
-    let syllable = if let Some(cho) = hangul::cho_with_keys(&one) {
-        hangul::make_syllable(cho, pick(rng, &p.jung), 0)
+    let c: Vec<_> = p.cho.iter().copied().filter(|&i| cho[i].contains(key)).collect();
+    let v: Vec<_> = p.jung.iter().copied().filter(|&i| jung[i].contains(key)).collect();
+    let f: Vec<_> = p.jong.iter().copied().filter(|&i| jong[i].contains(key)).collect();
+    let syllable = if !c.is_empty() {
+        hangul::make_syllable(pick(rng, &c), pick(rng, &p.jung), 0)
+    } else if !v.is_empty() {
+        hangul::make_syllable(pick(rng, &p.cho), pick(rng, &v), 0)
+    } else if !f.is_empty() {
+        hangul::make_syllable(pick(rng, &p.cho), pick(rng, &p.jung), pick(rng, &f))
     } else {
-        let jung = hangul::jung_with_keys(&one)?;
-        hangul::make_syllable(pick(rng, &p.cho), jung, 0)
+        return None;
     };
     let text = syllable.to_string();
-    hangul::word_keys(&text).map(|keys| (text, keys))
+    lang.keys_of(&text).map(|keys| (text, keys))
 }
 
-fn random_word(rng: &mut impl Rng, p: &Parts) -> String {
+fn random_word(lang: Lang, rng: &mut impl Rng, p: &Parts) -> String {
+    let (_, vowel_keys, _) = lang.hangul_tables();
     let n = pick_weighted(rng, &SYLLABLE_COUNTS).unwrap_or(2);
     (0..n)
         .map(|_| {
@@ -65,7 +73,7 @@ fn random_word(rng: &mut impl Rng, p: &Parts) -> String {
                 .jung
                 .iter()
                 .copied()
-                .filter(|&j| hangul::is_simple_jung(j))
+                .filter(|&j| vowel_keys[j].len() == 1)
                 .collect();
             let jungs = if simple.is_empty() { &p.jung } else { &simple };
             let jung = jungs[rng.random_range(0..jungs.len())];
@@ -96,7 +104,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         let allowed = ['f', 'j', 'd', 'k', 's', 'l'];
         for _ in 0..500 {
-            let (text, keys) = generate(&mut rng, &allowed, Some('s')).unwrap();
+            let (text, keys) = generate(Lang::Ko, &mut rng, &allowed, Some('s')).unwrap();
             assert!(text.chars().all(hangul::is_syllable), "{text}");
             assert!(keys.chars().all(|k| allowed.contains(&k)), "{text} {keys}");
             assert!(keys.contains('s'), "{text} {keys}");
@@ -104,9 +112,23 @@ mod tests {
     }
 
     #[test]
+    fn cham_practices_auxiliary_vowel_and_punctuation_positions() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let allowed = ['j', 'k', 'f', 'v', '.', ',', ';', '/'];
+        for focus in ['.', ',', ';', '/'] {
+            for _ in 0..10 {
+                let (text, keys) = generate(Lang::Cham, &mut rng, &allowed, Some(focus)).unwrap();
+                assert_eq!(Lang::Cham.keys_of(&text).as_deref(), Some(keys.as_str()));
+                assert!(keys.contains(focus));
+                assert!(keys.chars().all(|k| allowed.contains(&k)));
+            }
+        }
+    }
+
+    #[test]
     fn needs_consonant_and_vowel() {
         let mut rng = StdRng::seed_from_u64(2);
-        assert!(generate(&mut rng, &['k', 'j'], None).is_none());
-        assert!(generate(&mut rng, &['r', 's'], None).is_none());
+        assert!(generate(Lang::Ko, &mut rng, &['k', 'j'], None).is_none());
+        assert!(generate(Lang::Ko, &mut rng, &['r', 's'], None).is_none());
     }
 }

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use crate::app::{App, HINT_DELAY};
 use crate::layout::COLS;
 use crate::progress::WordStarts;
-use crate::words::{Lang, char_width, display_width};
+use crate::words::{Lang, char_width, display_width, keyboard_cell};
 
 const BAR: usize = 8;
 const ENTRY_WIDTH: usize = 22;
@@ -20,7 +20,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     // 연습 칸: 테두리 2 + 위아래 여백 2 + 목표 줄 + (한글만) 조합 줄. 알림은 맨 아래 상태 줄에.
     let practice_height = match app.lang() {
         Lang::En => 5,
-        Lang::Ko => 6,
+        Lang::Ko | Lang::Cham => 6,
     };
     let h = Heights::fit(f.area().height, practice_height);
     let [header, practice, keyboard, progress, footer] = Split::vertical([
@@ -189,7 +189,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
 
     let mut text = vec![Line::from(target)];
     // 한글: 친 키가 조합된 모습을 목표 줄 바로 아래에 같은 폭으로 보여줍니다 (영어는 이 줄이 없음).
-    if app.lang() == Lang::Ko {
+    if app.lang().is_korean() {
         text.push(Line::from(
             app.target
                 .units
@@ -207,14 +207,23 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         let patterns: Vec<String> = app.focus_trigrams.iter()
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();
-        format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
+        if app.lang() == Lang::Cham {
+            format!(" focus: {} · {:.0}% / {:.0}% ", app.focus_trigrams.join(", "),
+                app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)
+        } else {
+            format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
+        }
     } else {
         app.focus().map(|c| format!(" focus: {} ", app.label(c))).unwrap_or_default()
     };
     let block = Block::new()
         .borders(Borders::ALL)
         .padding(Padding::vertical(1))
-        .title(if app.profile.pattern_training { " Trigram Practice " } else { " Practice " })
+        .title(if app.lang() == Lang::Cham {
+            if app.profile.cham_general_training { " Phase 3 · General practice " }
+            else if app.profile.pattern_training { " Phase 2 · Trigram practice " }
+            else { " Phase 1 · Key positions " }
+        } else if app.profile.pattern_training { " Trigram Practice " } else { " Practice " })
         .title_bottom(Line::from(focus).right_aligned());
     f.render_widget(
         Paragraph::new(text).alignment(Alignment::Center).block(block),
@@ -239,15 +248,16 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
             match app.layout.key_at(r, c) {
                 Some(ch) => {
                     let label = app.label(ch);
-                    // 칸 폭을 3으로 맞춤 (한글 자모는 2칸).
-                    let cell = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
-                        format!(" {label}")
-                    } else {
-                        format!(" {label} ")
-                    };
+                    let cell = keyboard_cell(app.lang(), &label);
                     spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
                 }
-                None => spans.push(Span::styled(" · ", Style::new().fg(Color::DarkGray))),
+                None => {
+                    let label = if app.lang() == Lang::Cham && r == 1 && c == 8 { "Space" } else { "·" };
+                    let style = if label == "Space" && next == Some(' ') {
+                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+                    } else { Style::new().fg(Color::DarkGray) };
+                    spans.push(Span::styled(keyboard_cell(app.lang(), label), style));
+                }
             }
             spans.push(Span::raw(" "));
         }
@@ -288,6 +298,20 @@ fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: W
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
+    // Cham intentionally has no individual-key bars. Phase 1 still uses the
+    // measured key stats internally, shown by keyboard colors and focus.
+    if app.lang() == Lang::Cham {
+        let line = if app.profile.pattern_training {
+            format!("Core trigrams: {:.1}% / {:.0}% · {} measured",
+                app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0,
+                app.profile.trigrams.len())
+        } else {
+            format!("Keys unlocked: {}/{} · {} trigrams measured",
+                app.profile.unlocked, app.profile.order.len(), app.profile.trigrams.len())
+        };
+        f.render_widget(Paragraph::new(line).block(Block::new().borders(Borders::ALL).title(" Progress ")), area);
+        return;
+    }
     let inner_width = area.width.saturating_sub(2) as usize;
     let rows = area.height.saturating_sub(2) as usize;
     let per_row = (inner_width / ENTRY_WIDTH).max(1);
@@ -295,7 +319,7 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.profile.word_starts();
     let speed_factor = match app.lang() {
         Lang::En => 1.0,
-        Lang::Ko => 5.0,
+        Lang::Ko | Lang::Cham => 5.0,
     };
     let passed = |k: char| app.profile.stats(k).is_some_and(|s| s.mastered(app.targets, ws));
 
@@ -381,7 +405,7 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
 
     let title = match app.lang() {
         Lang::En => " Per-key progress (WPM · accuracy) ",
-        Lang::Ko => " Per-key progress (KPM · accuracy) ",
+        Lang::Ko | Lang::Cham => " Per-key progress (KPM · accuracy) ",
     };
     let block = Block::new().borders(Borders::ALL).title(title);
     f.render_widget(Paragraph::new(lines).block(block), area);

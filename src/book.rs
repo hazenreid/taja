@@ -22,7 +22,7 @@ use crate::layout::{COLS, Layout};
 use crate::lesson::{Lesson, Outcome};
 use crate::target::Target;
 use crate::words::line::Item;
-use crate::words::{Lang, char_width};
+use crate::words::{keyboard_cell, Lang, char_width};
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -178,7 +178,7 @@ fn normalize(raw: &str, lang: Lang) -> Vec<char> {
             '\u{00ad}' | '\u{200b}' | '\u{feff}' => {},
             c if c.is_whitespace() => mapped.push(' '),
             c if c.is_ascii_graphic() => mapped.push(c),
-            c if lang == Lang::Ko && hangul::is_syllable(c) => mapped.push(c),
+            c if lang.is_korean() && hangul::is_syllable(c) => mapped.push(c),
             c => {
                 // Latin accented letters can usually be typed as their ASCII base.
                 let decomposed: String = c.to_string().nfkd()
@@ -405,13 +405,13 @@ fn line_end(text: &[char], start: usize, width: usize) -> usize {
     end
 }
 
-fn make_target(text: &[char]) -> Target {
+fn make_target(lang: Lang, text: &[char]) -> Target {
     let mut keys = String::new();
     for &c in text {
-        if let Some(k) = hangul::syllable_keys(c) { keys.push_str(&k); }
+        if let Some(k) = lang.syllable_keys(c) { keys.push_str(&k); }
         else { keys.push(c); }
     }
-    Target::from_items(&[Item { text: text.iter().collect(), keys, real: true }])
+    Target::from_items_for(lang, &[Item { text: text.iter().collect(), keys, real: true }])
 }
 
 struct BookApp {
@@ -456,7 +456,7 @@ impl BookApp {
     fn set_line(&mut self, start: usize, end: usize) {
         self.start = start;
         self.end = end;
-        self.target = make_target(&self.book.text[start..end]);
+        self.target = make_target(self.lang, &self.book.text[start..end]);
         self.lesson = Lesson::new(&self.target.keys.iter().collect::<String>());
     }
 
@@ -534,7 +534,7 @@ impl BookApp {
     fn speed(&self, wpm: f64) -> String {
         match self.lang {
             Lang::En => format!("{wpm:.0} WPM"),
-            Lang::Ko => format!("{:.0} KPM", wpm * 5.0),
+            Lang::Ko | Lang::Cham => format!("{:.0} KPM", wpm * 5.0),
         }
     }
 }
@@ -637,7 +637,7 @@ fn practice_lines(app: &BookApp, area: Rect) -> Vec<Line<'static>> {
     if app.done() {
         return vec![Line::styled("Book completed!", Style::new().fg(Color::Green))];
     }
-    let korean = app.lang == Lang::Ko;
+    let korean = app.lang.is_korean();
     // Leave room for the header, keyboard, footer, and practice borders/padding.
     // A short terminal shows fewer preview lines rather than hiding the keyboard.
     let reserved = 12 + u16::from(korean);
@@ -707,21 +707,31 @@ fn draw(f: &mut Frame, app: &BookApp) {
                 if c == COLS / 2 { spans.push(Span::raw("  ")); }
                 if let Some(ch) = app.layout.key_at(r, c) {
                     let label = app.lang.key_label(ch);
-                    let cell = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
-                        format!(" {label}")
-                    } else { format!(" {label} ") };
+                    let cell = keyboard_cell(app.lang, &label);
                     let style = if hint == Some(ch) {
                         Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
                     } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
                         Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD)
                     } else { Style::new().fg(Color::White) };
                     spans.push(Span::styled(cell, style));
-                } else { spans.push(Span::styled(" · ", Style::new().fg(Color::DarkGray))); }
+                } else {
+                    let label = if app.lang == Lang::Cham && r == 1 && c == 8 { "Space" } else { "·" };
+                    let style = if label == "Space" && hint == Some(' ') {
+                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+                    } else { Style::new().fg(Color::DarkGray) };
+                    spans.push(Span::styled(keyboard_cell(app.lang, label), style));
+                }
                 spans.push(Span::raw(" "));
             }
             rows.push(Line::from(spans));
         }
+        let hangul_unit = app.target.units.iter()
+            .find(|u| u.start <= app.lesson.pos && app.lesson.pos < u.end)
+            .is_some_and(|u| hangul::is_syllable(u.ch));
         let title = match hint {
+            Some(_) if app.lang == Lang::Cham && hangul_unit => " Keyboard · highlighted Hangul position ".to_string(),
+            Some(c) if app.lang == Lang::Cham && !hangul_unit =>
+                format!(" Keyboard · literal {c} (English/symbol layer) "),
             Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
             Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
             _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
@@ -987,7 +997,7 @@ mod tests {
     fn normalizes_punctuation_and_keeps_korean() {
         let text: String = normalize("“Hello”—café… 한글!", Lang::Ko).into_iter().collect();
         assert_eq!(text, "\"Hello\"-cafe... 한글!");
-        let target = make_target(&['한', '!', 'A']);
+        let target = make_target(Lang::Ko, &['한', '!', 'A']);
         assert_eq!(target.keys.iter().collect::<String>(), "gks!A");
         assert_eq!(target.units[0].end, 3);
     }
@@ -1014,4 +1024,12 @@ mod tests {
         assert!(load_position(&path, 5).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn cham_epub_target_uses_raw_hangul_and_literal_ascii() {
+        let t = make_target(Lang::Cham, &['까', '워', ' ', 'A', ',']);
+        assert_eq!(t.keys.iter().collect::<String>(), "jkfj.v A,");
+        assert_eq!(t.units.iter().map(|u| u.ch).collect::<String>(), "까워 A,");
+        assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));
+    }
+
 }

@@ -8,7 +8,7 @@ use crate::corpus::Ngrams;
 use crate::progress::Targets;
 use crate::words::generator::pick_weighted;
 use crate::words::line::Item;
-use crate::words::{WordList, display_width, mask_of};
+use crate::words::{Lang, WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
 const MIN_SAMPLES: usize = 10;
@@ -16,6 +16,8 @@ const CORE_LIMIT: usize = 200;
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.6;
 pub const MASTERY_GOAL: f64 = 0.95;
+/// Cham starts general practice when 30% of core frequency is mastered.
+pub const CHAM_MASTERY_GOAL: f64 = 0.30;
 pub const LINE_WINDOW: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,7 @@ struct Pattern {
 pub struct Trainer {
     patterns: Vec<Pattern>,
     general: Vec<usize>,
+    core_len: usize,
 }
 
 impl Trainer {
@@ -113,31 +116,59 @@ impl Trainer {
             .filter(|(keys, _)| by_pattern.contains_key(keys))
             .collect();
         candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        candidates.truncate(CORE_LIMIT);
+        let core_len = candidates.len().min(CORE_LIMIT);
+        // The first 200 patterns are the core. Cham keeps other patterns
+        // too, for weakest-first selection in general practice.
+        if words.lang != Lang::Cham {
+            candidates.truncate(CORE_LIMIT);
+        }
         let patterns = candidates.into_iter().map(|(keys, frequency)| {
             let words = by_pattern.remove(&keys).unwrap_or_default();
             Pattern { keys, frequency, words }
         }).collect();
-        Self { patterns, general }
+        Self { patterns, general, core_len }
     }
 
     pub fn mastery(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> f64 {
-        let total: f64 = self.patterns.iter().map(|p| p.frequency).sum();
+        let core = &self.patterns[..self.core_len];
+        let total: f64 = core.iter().map(|p| p.frequency).sum();
         if total == 0.0 {
             return 1.0;
         }
-        self.patterns.iter()
+        core.iter()
             .filter(|p| stats.get(&p.keys).is_some_and(|s| s.mastered(t)))
             .map(|p| p.frequency).sum::<f64>() / total
     }
 
     pub fn focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
-        let mut ranked: Vec<_> = self.patterns.iter().filter_map(|p| {
+        let mut ranked: Vec<_> = self.patterns[..self.core_len].iter().filter_map(|p| {
             let deficit = 1.0 - stats.get(&p.keys).map_or(0.0, |s| s.progress(t));
             (deficit > 0.0).then_some((p, p.frequency.sqrt() * deficit))
         }).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.keys.cmp(&b.0.keys)));
         ranked.into_iter().take(FOCUS_COUNT).map(|(p, _)| p.keys.clone()).collect()
+    }
+
+    /// Stage 2: select unmastered core patterns in descending frequency order.
+    pub fn common_focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
+        self.patterns[..self.core_len].iter()
+            .filter(|p| !stats.get(&p.keys).is_some_and(|s| s.mastered(t)))
+            .take(FOCUS_COUNT)
+            .map(|p| p.keys.clone())
+            .collect()
+    }
+
+    /// Stage 3: all recorded patterns are eligible, weakest first with
+    /// frequency as a stable tiebreaker.
+    pub fn weakest_focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
+        let mut ranked: Vec<_> = self.patterns.iter()
+            .map(|p| (p, stats.get(&p.keys).map_or(0.0, |s| s.progress(t))))
+            .filter(|(_, progress)| *progress < 1.0)
+            .collect();
+        ranked.sort_by(|a,b| a.1.total_cmp(&b.1)
+            .then(b.0.frequency.total_cmp(&a.0.frequency))
+            .then(a.0.keys.cmp(&b.0.keys)));
+        ranked.into_iter().take(FOCUS_COUNT).map(|(p,_)| p.keys.clone()).collect()
     }
 
     #[cfg(test)]
@@ -154,6 +185,18 @@ impl Trainer {
         focus: &[String],
         key_focus: Option<char>,
         max_width: usize,
+    ) -> Vec<Item> {
+        self.build_line_with_share(rng, words, focus, key_focus, max_width, FOCUS_SHARE)
+    }
+
+    pub fn build_line_with_share(
+        &self,
+        rng: &mut impl Rng,
+        words: &WordList,
+        focus: &[String],
+        key_focus: Option<char>,
+        max_width: usize,
+        focus_share: f64,
     ) -> Vec<Item> {
         let pools: Vec<_> = focus.iter().filter_map(|k| {
             self.patterns.iter().find(|p| &p.keys == k).map(|p| p.words.as_slice())
@@ -173,15 +216,26 @@ impl Trainer {
                 }).map(|i| (i, words.words[i].weight)).collect();
                 pick_weighted(rng, &options)
             };
-            let choice = if !pools.is_empty() && rng.random_bool(FOCUS_SHARE) {
+            let choice = if !pools.is_empty() && rng.random_bool(focus_share) {
                 let i = rng.random_range(0..pools.len());
-                pick(rng, pools[i])
+                pick(rng, pools[i]).or_else(|| {
+                    if focus_share == 1.0 {
+                        pools.iter().find_map(|p| pick(rng, p))
+                    } else {
+                        None
+                    }
+                })
             } else if !key_words.is_empty() && rng.random_bool(0.5) {
                 pick(rng, &key_words)
             } else {
                 None
             };
-            let Some(i) = choice.or_else(|| pick(rng, &self.general)) else { break };
+            let choice = if focus_share == 1.0 && !pools.is_empty() {
+                choice
+            } else {
+                choice.or_else(|| pick(rng, &self.general))
+            };
+            let Some(i) = choice else { break };
             let w = &words.words[i];
             width += extra + display_width(&w.text);
             *used.entry(i).or_default() += 1;
@@ -233,4 +287,21 @@ mod tests {
         assert!(line.iter().all(|w| w.real));
         assert!(line.iter().map(|w| display_width(&w.text)).sum::<usize>() + line.len() - 1 <= 40);
     }
+    #[test]
+    fn cham_trigrams_include_auxiliary_and_comma_positions() {
+        let words = WordList::from_sources(Lang::Cham, &[("워 사과 까", 1.0)]);
+        let n = Ngrams::from_words(&words);
+        let order = crate::layout::Layout::cham().iter().map(|p| p.2).collect::<Vec<_>>();
+        let trainer = Trainer::new(&words, &order, &n);
+        assert!(trainer.pattern_keys().any(|p| p == "j.v"));
+        assert!(trainer.pattern_keys().any(|p| p == ",fk"));
+        let target = Targets { wpm: 30.0, accuracy: 0.9 };
+        let focus = trainer.common_focus(&HashMap::new(), target);
+        assert_eq!(focus.len(), 3);
+        let mut rng = StdRng::seed_from_u64(7);
+        let items = trainer.build_line_with_share(&mut rng, &words, &focus, None, 40, 1.0);
+        assert!(!items.is_empty());
+        assert!(items.iter().all(|item| focus.iter().any(|p| item.keys.contains(p.as_str()))));
+    }
+
 }

@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::hangul;
 use crate::corpus::Ngrams;
-use crate::trigram::{Trainer, MASTERY_GOAL};
+use crate::trigram::{Trainer, CHAM_MASTERY_GOAL, MASTERY_GOAL};
 use crate::layout::Layout;
 use crate::layout::cost::{finger_name, row_name};
 use crate::lesson::{Lesson, Outcome};
@@ -114,6 +114,10 @@ impl App {
         self.profile.focus(self.targets)
     }
 
+    pub fn pattern_goal(&self) -> f64 {
+        if self.words.lang == Lang::Cham { CHAM_MASTERY_GOAL } else { MASTERY_GOAL }
+    }
+
     pub fn pattern_mastery(&self) -> f64 {
         self.trainer.mastery(&self.profile.trigrams, self.targets)
     }
@@ -122,10 +126,22 @@ impl App {
         let focus = self.focus();
         self.focus_trigrams.clear();
         if self.profile.pattern_training {
-            self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
-            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, focus, self.line_width);
+            let items = if self.words.lang == Lang::Cham {
+                let general = self.profile.cham_general_training;
+                self.focus_trigrams = if general {
+                    self.trainer.weakest_focus(&self.profile.trigrams, self.targets)
+                } else {
+                    self.trainer.common_focus(&self.profile.trigrams, self.targets)
+                };
+                let share = if general { 0.35 } else { 1.0 };
+                self.trainer.build_line_with_share(&mut self.rng, &self.words,
+                    &self.focus_trigrams, None, self.line_width, share)
+            } else {
+                self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
+                self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, focus, self.line_width)
+            };
             if !items.is_empty() {
-                return Target::from_items(&items);
+                return Target::from_items_for(self.words.lang, &items);
             }
         }
         let keys = self.profile.unlocked_keys().to_vec();
@@ -135,7 +151,7 @@ impl App {
             .iter()
             .map(|w| (w.pair, w.score))
             .collect();
-        Target::from_items(&build_line(
+        Target::from_items_for(self.words.lang, &build_line(
             &mut self.rng,
             &self.words,
             &keys,
@@ -153,15 +169,29 @@ impl App {
     /// 최초 전체 키 통과 후에는 키를 다시 잠그지 않습니다.
     /// 패턴 단계에서는 빈도 가중 숙련도와 최근 혼합 연습 줄 성적도 확인합니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
-        if !self.all_passed() {
-            return None;
-        }
         if !self.profile.pattern_training {
+            if !self.all_passed() {
+                return None;
+            }
             self.profile.enter_pattern_training(self.targets.wpm);
             return Some("All keys passed! Trigram training started".into());
         }
+        if self.words.lang == Lang::Cham {
+            if !self.profile.cham_general_training {
+                if self.pattern_mastery() >= self.pattern_goal() {
+                    self.profile.cham_general_training = true;
+                    self.profile.pattern_lines.clear();
+                    return Some("Core trigram goal reached! General practice started".into());
+                }
+                return None;
+            }
+            // Only core-pattern mastery and recent real-word lines must pass;
+            // individual-key gates are for phase 1, not phases 2/3.
+        } else if !self.all_passed() {
+            return None;
+        }
         if self.targets.wpm >= MAX_TARGET_WPM
-            || self.pattern_mastery() < MASTERY_GOAL
+            || self.pattern_mastery() < self.pattern_goal()
             || !self.profile.pattern_lines_pass(self.targets)
         {
             return None;
@@ -225,10 +255,10 @@ impl App {
 
     pub fn type_char(&mut self, c: char, now: Instant) {
         if hangul::is_hangul_input(c) {
-            self.message = Some(IME_WARNING.to_string());
+            self.message = Some(if self.lang() == Lang::Cham { "Use English input: tap RAISE, then SYNC for raw practice".into() } else { IME_WARNING.to_string() });
             return;
         }
-        if self.message.as_deref() == Some(IME_WARNING) {
+        if self.message.as_deref() == Some(IME_WARNING) || self.message.as_deref() == Some("Use English input: tap RAISE, then SYNC for raw practice") {
             self.message = None;
         }
         if let Outcome::Correct { ch, prev, sample } = self.lesson.type_char(c, now) {
@@ -284,8 +314,8 @@ impl App {
         let base = k.to_ascii_lowercase();
         let press = match (self.lang(), k.is_ascii_uppercase()) {
             (Lang::En, _) => String::new(),
-            (Lang::Ko, true) => format!("Shift + {base}, "),
-            (Lang::Ko, false) => format!("{base}, "),
+            (Lang::Ko | Lang::Cham, true) => format!("Shift + {base}, "),
+            (Lang::Ko | Lang::Cham, false) => format!("{base}, "),
         };
         match self.layout.position(base) {
             Some((r, c)) => format!("'{}' ({press}{}, {})", self.label(k), finger_name(c), row_name(r)),
@@ -297,7 +327,7 @@ impl App {
     pub fn speed(&self, wpm: f64) -> String {
         match self.lang() {
             Lang::En => format!("{wpm:.0} WPM"),
-            Lang::Ko => format!("{:.0} KPM", wpm * 5.0),
+            Lang::Ko | Lang::Cham => format!("{:.0} KPM", wpm * 5.0),
         }
     }
 
@@ -315,7 +345,7 @@ mod tests {
     use std::time::Duration;
 
     fn app_for(words: WordList, name: &str) -> (App, PathBuf) {
-        let layout = Layout::qwerty();
+        let layout = if words.lang == Lang::Cham { Layout::cham() } else { Layout::qwerty() };
         let profile = Profile::new(&layout, &make_plan(&layout, &words));
         let dir = std::env::temp_dir().join(format!("taja-app-{name}-{}", std::process::id()));
         let targets = Targets {

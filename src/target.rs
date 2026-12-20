@@ -1,6 +1,6 @@
 //! 연습할 한 줄: 누를 키 순서와, 화면에 보여줄 글자 단위(영어 글자, 한글 음절, 띄어쓰기).
 
-use crate::hangul;
+use crate::words::Lang;
 use crate::words::line::Item;
 
 /// 화면 글자 하나와 그 글자를 치는 키의 범위 `[start, end)`.
@@ -13,24 +13,31 @@ pub struct Unit {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Target {
+    lang: Lang,
     pub keys: Vec<char>,
     pub units: Vec<Unit>,
 }
 
 impl Target {
+    #[cfg(test)]
     pub fn from_items(items: &[Item]) -> Self {
-        let mut t = Target::default();
+        let lang = if items.iter().any(|i| i.text.chars().any(crate::hangul::is_syllable)) {
+            Lang::Ko
+        } else {
+            Lang::En
+        };
+        Self::from_items_for(lang, items)
+    }
+
+    pub fn from_items_for(lang: Lang, items: &[Item]) -> Self {
+        let mut t = Target { lang, ..Target::default() };
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
                 t.push(' ', " ");
             }
             let mut keys = item.keys.as_str();
             for ch in item.text.chars() {
-                let n = if hangul::is_syllable(ch) {
-                    hangul::syllable_keys(ch).map_or(1, |k| k.chars().count())
-                } else {
-                    1
-                };
+                let n = lang.syllable_keys(ch).map_or(1, |k| k.chars().count());
                 let split = keys.char_indices().nth(n).map_or(keys.len(), |(i, _)| i);
                 let (head, rest) = keys.split_at(split);
                 t.push(ch, head);
@@ -63,7 +70,7 @@ impl Target {
         if pos >= unit.end {
             return Some(unit.ch);
         }
-        hangul::partial(unit.ch, pos - unit.start)
+        self.lang.partial(unit.ch, pos - unit.start)
     }
 }
 
@@ -85,6 +92,17 @@ mod tests {
         assert_eq!(t.keys.iter().collect::<String>(), "ask dad");
         assert_eq!(t.units.len(), 7);
         assert_eq!(t.width(), 7);
+    }
+
+    #[test]
+    fn cham_units_use_physical_positions() {
+        let t = Target::from_items_for(Lang::Cham, &[item("까워", "jkfj.v"), item("사", ",f")]);
+        assert_eq!(t.keys.iter().collect::<String>(), "jkfj.v ,f");
+        assert_eq!((t.units[1].start, t.units[1].end), (3, 6));
+        assert_eq!(t.typed_form(&t.units[0], 2), Some('ㄲ'));
+        assert_eq!(t.typed_form(&t.units[1], 5), Some('우'));
+        assert_eq!(t.typed_form(&t.units[1], 6), Some('워'));
+        assert_eq!(t.typed_form(&t.units[3], 8), Some('ㅅ'));
     }
 
     #[test]

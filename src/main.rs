@@ -1,5 +1,6 @@
 mod app;
 mod book;
+mod cham;
 mod corpus;
 mod hangul;
 mod layout;
@@ -33,6 +34,8 @@ enum LangArg {
     En,
     /// Korean (dubeolsik; follows the layout's letters: q=ㅂ, w=ㅈ, ...)
     Ko,
+    /// Atreus 참신세벌식 v18 (raw-position practice mode)
+    Cham,
 }
 
 /// 기본 레이아웃: 저장소의 layouts/mine.txt (빌드할 때 저장소 경로가 들어감).
@@ -98,6 +101,7 @@ fn run_app(args: Args) -> Result<(), String> {
     let lang = match args.lang {
         LangArg::En => Lang::En,
         LangArg::Ko => Lang::Ko,
+        LangArg::Cham => Lang::Cham,
     };
     if let Some(path) = &args.epub_info {
         return book::info(path, lang, &paths.profiles.join("books"));
@@ -123,14 +127,23 @@ fn run_app(args: Args) -> Result<(), String> {
         accuracy: args.target_acc / 100.0,
     };
 
-    let layout = Layout::load(&args.layout, paths.layouts.as_deref())?;
+    let layout = if lang == Lang::Cham {
+        // The raw firmware protocol is tied to this physical Atreus layout.
+        // Reject an unrelated explicit layout rather than corrupt measurements.
+        if args.layout != DEFAULT_LAYOUT && args.layout != "atreus-cham-v18" {
+            return Err("--lang cham uses the built-in atreus-cham-v18 layout".into());
+        }
+        Layout::cham()
+    } else {
+        Layout::load(&args.layout, paths.layouts.as_deref())?
+    };
     if let Some(path) = &args.epub {
         return book::run(path, layout, lang, &paths.profiles.join("books"), args.reset);
     }
     // 영어 말뭉치(corpus.bin): 시작 키와 언락 순서 계산에 씀.
     // 직접 지정한 파일은 꼭 있어야 하고, 기본 위치는 있을 때만 씀.
     let corpus: Option<Ngrams> = match lang {
-        Lang::Ko => None,
+        Lang::Ko | Lang::Cham => None,
         Lang::En => {
             let default = std::path::Path::new(corpus::DEFAULT_CORPUS);
             let path = match &args.corpus {
@@ -155,11 +168,13 @@ fn run_app(args: Args) -> Result<(), String> {
     let words = match lang {
         Lang::En => WordList::english(),
         Lang::Ko => WordList::korean(),
+        Lang::Cham => WordList::cham(),
     };
     // 진도는 레이아웃과 언어마다 따로.
     let save_path = match lang {
         Lang::En => paths.profile_file(&layout.name),
         Lang::Ko => paths.profile_file(&format!("{}-ko", layout.name)),
+        Lang::Cham => paths.profile_file(&format!("{}-ko", layout.name)),
     };
 
     // 언락 순서는 새 진도를 만들 때만 계산합니다.
@@ -167,7 +182,7 @@ fn run_app(args: Args) -> Result<(), String> {
     let new_plan = || -> Result<(Plan, Option<String>), String> {
         let (ngrams, note) = match (&corpus, lang) {
             (Some(n), _) => (n.clone(), None),
-            (None, Lang::Ko) => (Ngrams::from_words(&words), None),
+            (None, Lang::Ko | Lang::Cham) => (Ngrams::from_words(&words), None),
             (None, Lang::En) => (
                 Ngrams::from_words(&words),
                 Some("no corpus.bin, unlock order from word list".to_string()),
@@ -205,7 +220,7 @@ fn run_app(args: Args) -> Result<(), String> {
             (p, Some(msg))
         }
     };
-    let missing = layout.missing_letters();
+    let missing = if lang == Lang::Cham { Vec::new() } else { layout.missing_letters() };
     let message = match (message, missing.is_empty()) {
         (m, true) => m,
         (m, false) => {

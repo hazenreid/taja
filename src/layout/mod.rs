@@ -121,6 +121,19 @@ impl Layout {
         Self::parse("qwerty", QWERTY).expect("built-in QWERTY layout is invalid")
     }
 
+    /// 29 raw Hangul positions. The original physical L is Space, not a
+    /// trainable letter; punctuation identifiers are real keys in this layout.
+    pub fn cham() -> Self {
+        Self {
+            name: "atreus-cham-v18".to_string(),
+            keys: [
+                ['q','w','e','r','t','y','u','i','o','p'],
+                ['a','s','d','f','g','h','j','k',BLANK,';'],
+                ['z','x','c','v','b','n','m',',','.','/'],
+            ],
+        }
+    }
+
     /// `arg`가 "qwerty"면 내장 레이아웃, 존재하는 파일 경로면 그 파일,
     /// 아니면 `layouts_dir/<arg>.txt`를 읽습니다.
     pub fn load(arg: &str, layouts_dir: Option<&Path>) -> Result<Self, String> {
@@ -170,7 +183,7 @@ impl Layout {
             .iter()
             .map(|r| {
                 r.iter()
-                    .map(|&c| if c == BLANK { EMPTY_MARK } else { c })
+                    .map(|&c| if c == BLANK { if self.name == "atreus-cham-v18" { '_' } else { EMPTY_MARK } } else { c })
                     .collect()
             })
             .collect()
@@ -184,6 +197,17 @@ pub fn is_letter(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cham_has_29_physical_positions() {
+        let l = Layout::cham();
+        assert_eq!(l.iter().count(), 29);
+        assert_eq!(l.key_at(1, 8), None); // Space
+        assert_eq!(l.position(','), Some((2, 7)));
+        assert_eq!(l.position('.'), Some((2, 8)));
+        assert_eq!(l.position(';'), Some((1, 9)));
+        assert_eq!(l.rows_as_strings()[1], "asdfghjk_;");
+    }
 
     #[test]
     fn parses_qwerty() {

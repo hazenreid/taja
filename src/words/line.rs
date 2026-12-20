@@ -54,7 +54,7 @@ fn pseudo(rng: &mut impl Rng, list: &WordList, keys: &[char], focus: Option<char
                 real: false,
             })
         }
-        Lang::Ko => korean::generate(rng, keys, focus).map(|(text, keys)| Item {
+        Lang::Ko | Lang::Cham => korean::generate(list.lang, rng, keys, focus).map(|(text, keys)| Item {
             text,
             keys,
             real: false,

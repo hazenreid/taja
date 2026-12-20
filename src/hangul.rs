@@ -9,16 +9,16 @@ const JUNG_COUNT: u32 = 21;
 const JONG_COUNT: u32 = 28;
 
 /// 초성 19개를 치는 키.
-const CHO_KEYS: [&str; 19] = [
+pub(crate) const CHO_KEYS: [&str; 19] = [
     "r", "R", "s", "e", "E", "f", "a", "q", "Q", "t", "T", "d", "w", "W", "c", "z", "x", "v", "g",
 ];
 /// 중성 21개를 치는 키 (겹모음은 키 두 개).
-const JUNG_KEYS: [&str; 21] = [
+pub(crate) const JUNG_KEYS: [&str; 21] = [
     "k", "o", "i", "O", "j", "p", "u", "P", "h", "hk", "ho", "hl", "y", "n", "nj", "np", "nl", "b", "m",
     "ml", "l",
 ];
 /// 종성 28개를 치는 키 (0번은 받침 없음, 겹받침은 키 두 개).
-const JONG_KEYS: [&str; 28] = [
+pub(crate) const JONG_KEYS: [&str; 28] = [
     "", "r", "R", "rt", "s", "sw", "sg", "e", "f", "fr", "fa", "fq", "ft", "fx", "fv", "fg", "a", "q", "qt",
     "t", "T", "d", "w", "c", "z", "x", "v", "g",
 ];
@@ -81,7 +81,7 @@ pub fn is_hangul_input(c: char) -> bool {
 }
 
 /// 음절을 (초성, 중성, 종성) 번호로.
-fn split(c: char) -> Option<(usize, usize, usize)> {
+pub(crate) fn split(c: char) -> Option<(usize, usize, usize)> {
     if !is_syllable(c) {
         return None;
     }

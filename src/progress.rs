@@ -197,6 +197,8 @@ pub struct Profile {
     #[serde(default)]
     pub pattern_training: bool,
     #[serde(default)]
+    pub cham_general_training: bool,
+    #[serde(default)]
     pub trigrams: HashMap<String, TrigramStats>,
     #[serde(default)]
     pub pattern_lines: VecDeque<[f64; 2]>,
@@ -230,6 +232,7 @@ impl Profile {
             history: Vec::new(),
             weak_pairs: Vec::new(),
             pattern_training: false,
+            cham_general_training: false,
             trigrams: HashMap::new(),
             pattern_lines: VecDeque::new(),
             start_len: plan.start_len,
@@ -328,6 +331,7 @@ impl Profile {
     /// 전체 키를 유지하면서 패턴 연습 단계로 전환하거나 목표 속도를 올립니다.
     pub fn enter_pattern_training(&mut self, wpm: f64) {
         self.pattern_training = true;
+        self.cham_general_training = false;
         self.target_wpm = Some(wpm);
         self.unlocked = self.order.len();
         self.pattern_lines.clear();

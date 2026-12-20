@@ -1,9 +1,9 @@
 //! 시작 키와 언락 순서를 레이아웃 위치와 단어 목록으로 자동 계산합니다.
 
 use super::cost::{cost, finger};
-use super::{Layout, is_letter};
+use super::Layout;
 use crate::corpus::{Ngrams, SPACE};
-use crate::words::{WordList, key_bit, mask_of};
+use crate::words::{Lang, WordList, key_bit, mask_of};
 
 /// 시작 키를 찾을 때 단계마다 남겨 두는 조합 수.
 const BEAM_WIDTH: usize = 300;
@@ -54,7 +54,7 @@ fn weighted_trigrams(layout: &Layout, ngrams: &Ngrams) -> Vec<(u64, f64)> {
 /// 조합 수가 너무 많아서(26개 중 8개면 150만 가지) 빔 탐색을 씁니다: 키를 하나씩 늘리면서
 /// 단계마다 점수 상위 BEAM_WIDTH개 조합만 남깁니다. 순서는 글자 빈도순.
 pub fn start_keys(layout: &Layout, words: &WordList, ngrams: &Ngrams) -> Vec<char> {
-    let letters: Vec<char> = layout.iter().map(|p| p.2).filter(|&c| is_letter(c)).collect();
+    let letters: Vec<char> = layout.iter().map(|p| p.2).filter(|&c| key_bit(c).is_some()).collect();
     let tris = weighted_trigrams(layout, ngrams);
     let coverage = |m: u64| {
         tris.iter()
@@ -132,7 +132,7 @@ pub fn is_roll(layout: &Layout, tri: [char; 3]) -> bool {
 pub fn make_plan_with(layout: &Layout, words: &WordList, ngrams: &Ngrams) -> Plan {
     let cost_of = |ch: char| key_cost(layout, ch).expect("key must be in the layout");
     // 레이아웃의 글자 키 + 이 언어에서 쓰는 Shift 키.
-    let mut keys: Vec<char> = layout.iter().map(|p| p.2).filter(|&c| is_letter(c)).collect();
+    let mut keys: Vec<char> = layout.iter().map(|p| p.2).filter(|&c| key_bit(c).is_some()).collect();
     let shifted: Vec<char> = words
         .lang
         .shift_keys()
@@ -165,6 +165,18 @@ pub fn make_plan_with(layout: &Layout, words: &WordList, ngrams: &Ngrams) -> Pla
         let mut best: Option<(usize, f64)> = None;
         for (i, &ch) in remaining.iter().enumerate() {
             let next = unlocked | key_bit(ch).unwrap();
+            if words.lang == Lang::Cham {
+                let allowed: Vec<char> = order.iter().copied().chain([ch]).collect();
+                let parts = words.lang.parts(&allowed);
+                let (cho, jung, jong) = words.lang.hangul_tables();
+                let usable = !parts.cho.is_empty() && !parts.jung.is_empty()
+                    && (parts.cho.iter().any(|&i| cho[i].contains(ch))
+                        || parts.jung.iter().any(|&i| jung[i].contains(ch))
+                        || parts.jong.iter().any(|&i| jong[i].contains(ch)));
+                if !usable {
+                    continue;
+                }
+            }
             let gain: f64 = tris
                 .iter()
                 .filter(|&&(m, _)| m & !next == 0 && m & !unlocked != 0)
@@ -177,7 +189,7 @@ pub fn make_plan_with(layout: &Layout, words: &WordList, ngrams: &Ngrams) -> Pla
                 best = Some((i, score));
             }
         }
-        let (i, _) = best.unwrap();
+        let (i, _) = best.unwrap_or((0, 0.0));
         let ch = remaining.remove(i);
         unlocked |= key_bit(ch).unwrap();
         order.push(ch);
@@ -195,6 +207,23 @@ mod tests {
         let l = Layout::parse("t", rows).unwrap();
         let w = WordList::english();
         start_keys(&l, &w, &Ngrams::from_words(&w)).into_iter().collect()
+    }
+
+    #[test]
+    fn cham_plan_opens_all_physical_positions() {
+        let plan = make_plan(&Layout::cham(), &WordList::cham());
+        assert_eq!(plan.order.len(), 29);
+        assert_eq!(mask_of(plan.order.iter().copied()).count_ones(), 29);
+        for n in plan.start_len..=plan.order.len() {
+            let allowed = &plan.order[..n];
+            let p = Lang::Cham.parts(allowed);
+            assert!(!p.cho.is_empty() && !p.jung.is_empty());
+            let (c, v, f) = Lang::Cham.hangul_tables();
+            let k = allowed[n - 1];
+            assert!(p.cho.iter().any(|&i| c[i].contains(k))
+                || p.jung.iter().any(|&i| v[i].contains(k))
+                || p.jong.iter().any(|&i| f[i].contains(k)));
+        }
     }
 
     #[test]
