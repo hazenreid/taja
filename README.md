@@ -48,7 +48,7 @@ cargo run --release -- --help           # 옵션 보기
 - `--target-acc 90`: 키별 목표 정확도 % (기본 90)
 - `--reset`: 이 레이아웃의 진도를 지우고 처음부터
 - `--paths`: 레이아웃 폴더와 진도 폴더 위치 보기
-- `--corpus <경로>`: 영어 언락 순서에 쓸 `corpus.bin` (기본: 저장소의 `assets/corpus.bin`)
+- `--corpus <경로>`: 영어 언락 순서에 쓸 `corpus.bin` (기본: 저장소의 `assets/corpus.bin.gz`)
 
 
 ## EPUB 타자 연습
@@ -96,7 +96,7 @@ rien.jat.d
 wkys.qhvcg
 ```
 
-이 배열의 계산 결과 (assets/corpus.bin 기준): 시작 키 `e t s h` (4개) → `a r i n o d c l f m u g p w b y v k j x z q`
+이 배열의 계산 결과 (assets/corpus.bin.gz 기준): 시작 키 `e t s h` (4개) → `a r i n o d c l f m u g p w b y v k j x z q`
 (영어 상위 트라이그램 중 `ion`, `for`, `res`가 이 배열에서는 롤.
 `.`은 빈 칸 또는 스페이스 자리입니다. RAISE로 입력하는 `z j q`는 기존처럼 화면 가운데 열에 표시합니다.)
 레이아웃은 OS나 키보드 펌웨어에 설치된 상태여야 합니다. 프로그램은 들어온 글자를 그대로 비교합니다.
@@ -120,32 +120,33 @@ wkys.qhvcg
   - 공백이 든 트라이그램(` th`, `he `)은 공백을 뺀 글자로 셈. 그래서 단어 첫 글자·끝 글자로 많이 쓰이는 키
     (`s`, `d`, `f`(of), `w`, `y`)가 조금 일찍 열림
   - 언락 순서는 진도를 처음 만들 때 계산함. `corpus.bin`을 바꾼 뒤에는 `--reset`으로 새로 시작해야 반영됨
-  - 결과 예 (단어는 내장 SCOWL, 순서는 저장소의 `assets/corpus.bin` 기준):
+  - 결과 예 (단어는 내장 SCOWL, 순서는 저장소의 `assets/corpus.bin.gz` 기준):
     - QWERTY: `etsh` → `a r i n o d c l m u f g p w b y v k j x z q`
     - `layouts/mine.txt`: `etsh` → `a r i n o d c l f m u g p w b y v k j x z q`
     - 자리를 안 따지므로 레이아웃이 순서에 주는 영향은 롤 가산뿐이라 차이가 작음
 
 ### corpus.bin 위치
 
-저장소의 **`assets/corpus.bin`**에 두면 됩니다. 빌드할 때 저장소 경로를 기억하므로 어느 폴더에서 실행해도 찾고,
+기본 파일 **`assets/corpus.bin.gz`**는 자동으로 압축을 풉니다. 직접 만든 `assets/corpus.bin`이 있으면 우선 사용합니다. 빌드할 때 저장소 경로를 기억하므로 어느 폴더에서 실행해도 찾고,
 실행할 때마다 읽으므로 파일을 바꿔도 다시 빌드할 필요가 없습니다 (단, 언락 순서는 `--reset` 해야 새로 계산됨).
-다른 파일은 `--corpus <경로>`로 지정합니다.
+다른 파일은 `--corpus <경로>`로 지정합니다. 원본과 gzip을 모두 지원합니다. 압축 해제 후 64 MiB를 넘는 파일은 원본으로 지정하세요.
 
 ### corpus.bin 형식
 
-`CorpusStats { letters, bigrams, trigrams }`를 bincode 1 기본 설정(리틀엔디언, 고정 길이 정수)으로 직렬화한 파일.
+`CorpusStats`를 bincode 1 기본 설정(리틀엔디언, 고정 길이 정수)으로 직렬화한 파일.
 머리말 뒤에 맵 세 개가 차례로 들어 있습니다. 글자는 UTF-8, 횟수는 u64입니다.
 
 ```
-"P2ANUT-CORPUS\0" + u32 버전(1) + u32         ← 머리말 (마지막 u32는 안 씀)
+"P2ANUT-CORPUS\0" + u32 버전(1) + u32 파서 버전
 [u64 개수] + (char, u64) × 개수               ← letters
 [u64 개수] + (char, char, u64) × 개수         ← bigrams (지금은 안 씀)
 [u64 개수] + (char, char, char, u64) × 개수   ← trigrams
+Option<Contexts>                           ← 파서 v8의 4그램과 반복 횟수
 ```
 
 머리말이 없는 예전 형식(맵 세 개만)도 읽습니다. 버전이 1이 아니면 오류를 냅니다.
 영어 글자는 소문자로 바꾸고, 영어 글자와 공백이 아닌 글자가 든 항목은 버립니다.
-지금 파일: 글자 27(공백 포함), 바이그램 702, 트라이그램 18,237개 (그중 공백이 든 것이 빈도의 45%).
+기본 파일은 p2anut 파서 v8로 생성했습니다. 4그램과 반복 횟수는 데이터 길이를 확인하고 건너뜁니다. 영문자와 공백만 남기면 글자 27개, 바이그램 702개, 트라이그램 18,237개입니다. 연습에는 글자 및 트라이그램 빈도를 사용합니다.
 
 진도는 레이아웃마다 따로 저장됩니다 (Linux: `~/.local/share/taja/profiles/<이름>.json`).
 같은 이름의 레이아웃에서 글자 위치가 바뀌면 기존 진도를 `<이름>.previous-1.json`에 백업하고 새로 시작합니다. 이전 백업은 덮어쓰지 않고 번호를 올립니다. `--reset`은 백업 없이 초기화합니다.

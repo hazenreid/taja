@@ -2,15 +2,16 @@
 //!
 //! 영어는 사용자가 만든 `corpus.bin`에서 읽고, 한글은 내장 단어 목록의 빈도로 계산합니다.
 //!
-//! `corpus.bin` 형식: `CorpusStats { letters, bigrams, trigrams }`를 bincode 1 기본 설정
+//! `corpus.bin` 형식: `CorpusStats`를 bincode 1 기본 설정
 //! (리틀엔디언, 고정 길이 정수)으로 직렬화한 것. 맵 세 개가 차례로 들어 있고, 새 형식은 앞에
 //! 머리말이 붙습니다 (머리말이 없는 예전 파일도 읽음).
 //!
 //! ```text
-//! "P2ANUT-CORPUS\0" + u32 버전(1) + u32     ← 머리말 (새 형식만; 마지막 u32는 쓰지 않음)
+//! "P2ANUT-CORPUS\0" + u32 버전(1) + u32 파서 버전
 //! [u64 개수] + (char, u64) × 개수                ← letters
 //! [u64 개수] + (char, char, u64) × 개수          ← bigrams
 //! [u64 개수] + (char, char, char, u64) × 개수    ← trigrams
+//! Option<Contexts>                             ← 파서 v8의 4그램과 반복 횟수
 //! ```
 //! char는 UTF-8(1~4바이트), 횟수는 u64.
 
@@ -18,8 +19,12 @@ use std::collections::HashMap;
 
 use crate::words::WordList;
 
-/// corpus.bin 기본 위치: 저장소의 assets/corpus.bin (빌드할 때 저장소 경로가 들어감).
-pub const DEFAULT_CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/corpus.bin");
+const BUNDLED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/corpus.bin.gz");
+
+pub fn default_path() -> &'static std::path::Path {
+    let raw = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/corpus.bin"));
+    if raw.is_file() { raw } else { std::path::Path::new(BUNDLED) }
+}
 
 /// 단어 경계(공백). 공백은 항상 칠 수 있는 키로 봅니다.
 pub const SPACE: char = ' ';
@@ -43,13 +48,28 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], String> {
-        let end = self.pos + n;
+        let end = self.pos.checked_add(n).ok_or("corpus length overflow")?;
         let slice = self
             .bytes
             .get(self.pos..end)
             .ok_or_else(|| format!("file ends early at byte {}", self.pos))?;
         self.pos = end;
         Ok(slice)
+    }
+
+    // bincode Option<Contexts>: skip the fixed-size records without allocating a second map.
+    fn skip_contexts(&mut self) -> Result<(), String> {
+        match self.take(1)?[0] {
+            0 => Ok(()),
+            1 => {
+                let count = usize::try_from(self.u64()?).map_err(|_| "4-gram count overflow")?;
+                // Each key consists of four u8 IDs followed by a u64 frequency.
+                self.take(count.checked_mul(12).ok_or("4-gram size overflow")?)?;
+                self.take(26 * 8)?; // repeated letter counts
+                Ok(())
+            }
+            tag => Err(format!("invalid context marker {tag}")),
+        }
     }
 
     fn u64(&mut self) -> Result<u64, String> {
@@ -100,8 +120,24 @@ impl Reader<'_> {
 impl Ngrams {
     /// `corpus.bin` 내용을 읽습니다. 영어는 소문자로 바꾸고, 글자와 공백이 아닌 것은 버립니다.
     pub fn parse_corpus(bytes: &[u8]) -> Result<Self, String> {
+        use std::io::Read;
+        let mut decoded = Vec::new();
+        let bytes = if bytes.starts_with(&[0x1f, 0x8b, 0x08]) {
+            // Bound expansion for user-supplied gzip files. The bundled v8 file is 27 MiB.
+            const LIMIT: u64 = 64 * 1024 * 1024;
+            flate2::read::MultiGzDecoder::new(bytes)
+                .take(LIMIT + 1)
+                .read_to_end(&mut decoded)
+                .map_err(|e| format!("invalid gzip corpus: {e}"))?;
+            if decoded.len() as u64 > LIMIT {
+                return Err("gzip corpus exceeds 64 MiB; use an uncompressed file".into());
+            }
+            decoded.as_slice()
+        } else {
+            bytes
+        };
         let mut r = Reader { bytes, pos: 0 };
-        if bytes.starts_with(MAGIC) {
+        let parser = if bytes.starts_with(MAGIC) {
             r.pos = MAGIC.len();
             let version = r.u32()?;
             if version != VERSION {
@@ -109,14 +145,19 @@ impl Ngrams {
                     "unsupported corpus version {version} (expected {VERSION})"
                 ));
             }
-            r.u32()?;
-        }
+            r.u32()?
+        } else {
+            0
+        };
         let letters = r.map::<1>()?;
         let _bigrams = r.map::<2>()?;
         let trigrams = r.map::<3>()?;
+        if parser == 8 {
+            r.skip_contexts()?;
+        }
         if r.pos != bytes.len() {
             return Err(format!(
-                "{} unexpected bytes after the trigrams",
+                "{} unexpected bytes after corpus data",
                 bytes.len() - r.pos
             ));
         }
@@ -230,6 +271,31 @@ pub mod tests {
     }
 
     #[test]
+    fn v8_contexts_are_validated_without_changing_training_counts() {
+        let mut data = encode_with_header(1, &[('a', 8)], &[], &[(['a', 'b', 'c'], 4)]);
+        let expected = Ngrams::parse_corpus(&data).unwrap();
+        let offset = MAGIC.len() + 4;
+        data[offset..offset + 4].copy_from_slice(&8u32.to_le_bytes());
+        assert!(Ngrams::parse_corpus(&data).is_err());
+        data.push(0);
+        assert_eq!(Ngrams::parse_corpus(&data).unwrap(), expected);
+        *data.last_mut().unwrap() = 2;
+        assert!(Ngrams::parse_corpus(&data).is_err());
+        *data.last_mut().unwrap() = 1;
+        let start = data.len();
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(Ngrams::parse_corpus(&data).is_err());
+        data[start..].copy_from_slice(&1u64.to_le_bytes());
+        data.extend_from_slice(&[0, 1, 2, 3]);
+        data.extend_from_slice(&4u64.to_le_bytes());
+        data.extend_from_slice(&[0; 26 * 8]);
+        assert_eq!(Ngrams::parse_corpus(&data).unwrap(), expected);
+        assert!(Ngrams::parse_corpus(&data[..data.len() - 1]).is_err());
+        data.push(0);
+        assert!(Ngrams::parse_corpus(&data).is_err());
+    }
+
+    #[test]
     fn reads_files_with_header() {
         let args = (
             &[('t', 9), (' ', 20)][..],
@@ -279,10 +345,10 @@ pub mod tests {
 
     #[test]
     fn reads_the_bundled_corpus() {
-        let bytes = std::fs::read(DEFAULT_CORPUS).expect("assets/corpus.bin");
+        let bytes = std::fs::read(BUNDLED).expect("assets/corpus.bin.gz");
         let n = Ngrams::parse_corpus(&bytes).unwrap();
-        assert!(n.letters.len() >= 26);
-        assert!(n.trigrams.len() > 1000);
+        assert_eq!(n.letters.len(), 27);
+        assert_eq!(n.trigrams.len(), 18_237);
         assert_eq!(n.trigrams[0].0, ['t', 'h', 'e']);
     }
 }
