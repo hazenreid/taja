@@ -203,9 +203,7 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let focus = if let Some(key) = app.profile.relearn_focus(app.targets) {
-        format!(" relearn: {} ", app.label(key))
-    } else if app.profile.pattern_training {
+    let focus = if app.profile.pattern_training {
         let patterns: Vec<String> = app.focus_trigrams.iter()
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();

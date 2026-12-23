@@ -115,7 +115,7 @@ impl App {
     }
 
     pub fn focus(&self) -> Option<char> {
-        self.profile.relearn_focus(self.targets).or_else(|| self.profile.focus(self.targets))
+        self.profile.focus(self.targets)
     }
 
     pub fn uses_three_phase(&self) -> bool {
@@ -133,7 +133,7 @@ impl App {
     fn make_line(&mut self) -> Target {
         let focus = self.focus();
         self.focus_trigrams.clear();
-        if self.profile.pattern_training && self.profile.relearn_focus(self.targets).is_none() {
+        if self.profile.pattern_training {
             let items = if self.uses_three_phase() {
                 let general = self.profile.general_training;
                 self.focus_trigrams = if general {
@@ -177,9 +177,6 @@ impl App {
     /// 최초 전체 키 통과 후에는 키를 다시 잠그지 않습니다.
     /// 패턴 단계에서는 빈도 가중 숙련도와 최근 혼합 연습 줄 성적도 확인합니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
-        if self.profile.relearn_focus(self.targets).is_some() {
-            return None;
-        }
         if !self.profile.pattern_training {
             if !self.all_passed() {
                 return None;
@@ -289,10 +286,9 @@ impl App {
         let wpm = self.lesson.wpm(now).unwrap_or(0.0);
         let acc = self.lesson.accuracy().unwrap_or(0.0);
         self.last_line = Some((wpm, acc));
-        if self.profile.pattern_training && self.profile.relearn_keys.is_empty() {
+        if self.profile.pattern_training {
             self.profile.record_pattern_line(wpm, acc);
         }
-        self.profile.finish_relearning(self.targets);
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
