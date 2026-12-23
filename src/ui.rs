@@ -308,26 +308,47 @@ fn key_style(app: &App, ch: char, focus: Option<char>, ws: WordStarts) -> Style 
     Style::new().fg(if mastered { Color::Green } else { Color::White })
 }
 
+fn progress_entry(
+    app: &App, label: String, width: usize, progress: f64,
+    wpm: Option<f64>, accuracy: Option<f64>, focused: bool,
+) -> Vec<Span<'static>> {
+    let filled = (progress.clamp(0.0, 1.0) * BAR as f64).floor() as usize;
+    let color = if progress >= 1.0 { Color::Green } else if focused { Color::Yellow } else { Color::White };
+    let below = |low: bool| if low { Style::new().fg(Color::Red) } else { Style::new() };
+    let factor = if app.lang().is_korean() { 5.0 } else { 1.0 };
+    let speed = wpm.map(|w| format!("{:>4.0}", w * factor)).unwrap_or_else(|| "   -".into());
+    let acc = accuracy.map(|a| format!(" {:>3.0}%", a * 100.0)).unwrap_or_else(|| "    -".into());
+    let pad = " ".repeat(width.saturating_sub(display_width(&label)));
+    vec![
+        Span::styled(format!("{label}{pad} "), Style::new().fg(color).add_modifier(Modifier::BOLD)),
+        Span::styled("█".repeat(filled), Style::new().fg(color)),
+        Span::styled("░".repeat(BAR - filled), Style::new().fg(Color::DarkGray)),
+        Span::styled(speed, below(wpm.is_some_and(|w| w < app.targets.wpm))),
+        Span::styled(acc, below(accuracy.is_some_and(|a| a < app.targets.accuracy))),
+        Span::raw("  "),
+    ]
+}
+
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
-    // Individual-key gates and bars are only part of phase 1. Show both
-    // completed mastery and partial skill progress during trigram training.
     if app.profile.pattern_training {
-        let mut lines = vec![
-            Line::from(format!("Core trigrams: {:.1}% / {:.0}% mastered", app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)),
-            Line::from(format!("Learning progress: {:.1}% · {} measured", app.pattern_progress() * 100.0, app.profile.trigrams.len())),
-        ];
-        for keys in &app.focus_trigrams {
-            let label = keys.chars().map(|c| app.label(c)).collect::<Vec<_>>().join("");
-            let stats = app.profile.trigrams.get(keys);
-            let progress = stats.map_or(0.0, |s| s.progress(app.targets));
-            let valid = stats.map_or(0, |s| s.timed_count());
-            let speed = stats.filter(|s| s.timed_count() > 0).map_or_else(|| "—".into(), |s| app.speed(s.wpm()));
-            let accuracy = stats.map_or_else(|| "—".into(), |s| format!("{:.0}%", s.accuracy() * 100.0));
-            let line = format!("{label}: {:.1}% · {}/{} valid · {speed} · {accuracy}", progress * 100.0,
-                valid, crate::trigram::MIN_SAMPLES);
-            lines.push(Line::styled(line, Style::new().fg(if progress >= 1.0 { Color::Green } else { Color::White })));
+        let (width, unit) = if app.lang().is_korean() { (6, "KPM") } else { (3, "WPM") };
+        let per_row = (area.width.saturating_sub(2) as usize / (ENTRY_WIDTH + width - 2)).max(1);
+        let mut lines = Vec::new();
+        for group in app.focus_trigrams.chunks(per_row) {
+            let mut spans = Vec::new();
+            for keys in group {
+                let label = keys.chars().map(|c| app.label(c)).collect::<String>();
+                let stats = app.profile.trigrams.get(keys);
+                let progress = stats.map_or(0.0, |s| s.progress(app.targets));
+                let wpm = stats.filter(|s| s.timed_count() > 0).map(|s| s.wpm());
+                spans.extend(progress_entry(app, label, width, progress, wpm, stats.map(|s| s.accuracy()), true));
+            }
+            lines.push(Line::from(spans));
         }
-        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(" Trigram progress ")), area);
+        lines.push(Line::from(format!("Core trigrams: {:.1}% / {:.0}% mastered · Learning progress: {:.1}%",
+            app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0, app.pattern_progress() * 100.0)));
+        let title = format!(" Trigram progress ({unit} · accuracy) ");
+        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(title)), area);
         return;
     }
     if app.uses_three_phase() {
@@ -341,60 +362,11 @@ fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
     let per_row = (inner_width / ENTRY_WIDTH).max(1);
     let focus = app.focus();
     let ws = app.profile.word_starts();
-    let speed_factor = match app.lang() {
-        Lang::En => 1.0,
-        Lang::Ko => 5.0,
-    };
     let passed = |k: char| app.profile.stats(k).is_some_and(|s| s.mastered(app.targets, ws));
-
-    // 키 하나: 이름, 막대, 속도, 정확도.
     let entry = |k: char| -> Vec<Span<'static>> {
         let stats = app.profile.stats(k).cloned().unwrap_or_default();
-        let p = stats.progress(app.targets, ws);
-        // 내림: 막대가 꽉 차는 건 목표를 넘었을 때뿐 (반올림하면 목표의 94%만 돼도 꽉 차 보임).
-        let filled = (p * BAR as f64).floor() as usize;
-        let color = if stats.mastered(app.targets, ws) {
-            Color::Green
-        } else if Some(k) == focus {
-            Color::Yellow
-        } else {
-            Color::White
-        };
-        // 목표에 못 미치는 값은 빨간색.
-        let below = |low: bool| {
-            if low {
-                Style::new().fg(Color::Red)
-            } else {
-                Style::new()
-            }
-        };
-        let speed = stats
-            .wpm(ws)
-            .map(|w| format!("{:>4.0}", w * speed_factor))
-            .unwrap_or_else(|| "   -".into());
-        let speed_style = below(stats.wpm(ws).is_some_and(|w| w < app.targets.wpm));
-        let acc = stats
-            .accuracy()
-            .map(|a| format!(" {:>3.0}%", a * 100.0))
-            .unwrap_or_else(|| "    -".into());
-        let acc_style = below(stats.accuracy().is_some_and(|a| a < app.targets.accuracy));
-        let label = app.label(k);
-        let pad = if char_width(label.chars().next().unwrap_or(' ')) == 2 {
-            ""
-        } else {
-            " "
-        };
-        vec![
-            Span::styled(
-                format!("{label}{pad} "),
-                Style::new().fg(color).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("█".repeat(filled), Style::new().fg(color)),
-            Span::styled("░".repeat(BAR - filled), Style::new().fg(Color::DarkGray)),
-            Span::styled(speed, speed_style),
-            Span::styled(acc, acc_style),
-            Span::raw("  "),
-        ]
+        progress_entry(app, app.label(k), 2, stats.progress(app.targets, ws),
+            stats.wpm(ws), stats.accuracy(), Some(k) == focus)
     };
     let to_lines = |keys: &[char]| -> Vec<Line<'static>> {
         keys.chunks(per_row)
@@ -509,7 +481,8 @@ mod tests {
         let lines = screen(&app, 100, 40);
         assert!(lines.iter().any(|line| line.contains("Core trigrams:") && line.contains("/ 95% mastered")));
         assert!(lines.iter().any(|line| line.contains("Learning progress:")));
-        assert!(lines.iter().any(|line| line.contains(&format!("{focus}: 50.0%")) && line.contains("5/10 valid")));
+        assert!(lines.iter().any(|line| line.contains(&format!("{focus} ████░░░░  80 100%"))), "{lines:#?}");
+        assert!(!lines.iter().any(|line| line.contains("valid") || line.contains("measured")));
         assert!(!lines.iter().any(|line| line.contains("Per-key progress")));
         assert!(app.profile.unlocked_keys().iter().all(|&k| !has_entry(&lines, k)));
         assert_eq!(app.focus(), None);
