@@ -363,6 +363,11 @@ mod tests {
         let layout = Layout::load("mine", None).unwrap();
         assert!(layout.missing_letters().is_empty());
         assert_eq!(layout.iter().count(), 26);
+        assert_eq!(layout.location('p'), Some((Layer::Base, 0, 8)));
+        assert_eq!(layout.location('x'), Some((Layer::Base, 0, 9)));
+        assert_eq!(layout.location('k'), Some((Layer::Base, 2, 1)));
+        assert_eq!(layout.location('v'), Some((Layer::Base, 2, 7)));
+        assert_eq!(layout.location('g'), Some((Layer::Base, 2, 9)));
         assert_eq!(layout.location('q'), Some((Layer::Raise, 0, 3)));
         assert_eq!(layout.location('j'), Some((Layer::Raise, 1, 3)));
         assert_eq!(layout.location('z'), Some((Layer::Raise, 1, 0)));

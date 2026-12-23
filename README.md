@@ -92,9 +92,9 @@ zxcvbnm,./
 
 ```
 BASE
-b u o f · · m l g v
+b u o f · · m l p x
 r i e n · · a t ␣ d
-w x y s · · h k c p
+w k y s · · h v c g
 RAISE
 ? < > q · · & = ' ^
 z ( ) j · · _ . " ,
