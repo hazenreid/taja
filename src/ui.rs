@@ -512,7 +512,8 @@ mod tests {
             let mut app = App::new(layout, words, profile, targets, path, None);
             app.message = Some("New key unlocked: 'x'".into());
             let lines = screen(&app, 80, 24);
-            let top = lines.iter().position(|l| l.contains("Practice")).unwrap();
+            let heading = if app.lang() == Lang::Ko { "Phase 1 · Key positions" } else { "Practice" };
+            let top = lines.iter().position(|l| l.contains(heading)).unwrap();
             let bottom = top + inner_rows + 3;
             let blank = |l: &str| l.trim_matches(['│', ' ']).is_empty();
             // 빈 줄 하나, 목표 줄(한글은 그 아래 조합 줄), 빈 줄 하나, 아래 테두리.
