@@ -203,6 +203,9 @@ pub struct Profile {
     pub trigrams: HashMap<String, TrigramStats>,
     #[serde(default)]
     pub pattern_lines: VecDeque<[f64; 2]>,
+    /// Previously unlocked keys whose physical position/layer changed.
+    #[serde(default)]
+    pub relearn_keys: Vec<char>,
     /// 시작 키 개수 (`order`의 앞부분). 이전 진도 파일과 호환됩니다.
     /// 예전 진도 파일에는 없어서 0이면 불러올 때 다시 계산합니다.
     #[serde(default)]
@@ -236,6 +239,7 @@ impl Profile {
             general_training: false,
             trigrams: HashMap::new(),
             pattern_lines: VecDeque::new(),
+            relearn_keys: Vec::new(),
             start_len: plan.start_len,
             target_wpm: None,
             wpm_raise: 0.0,
@@ -252,6 +256,54 @@ impl Profile {
                 .order
                 .iter()
                 .all(|&c| layout.position(c.to_ascii_lowercase()).is_some())
+    }
+
+    /// Keep compatible progress when a layout changes, comparing the full
+    /// (layer, row, column) identity of each letter, including shifted variants.
+    /// Do not migrate corrupt profiles or a changed letter inventory.
+    pub fn migrate_layout(&mut self, layout: &Layout) -> Option<Vec<char>> {
+        let old = Layout::parse("previous", &self.layout_rows.join("\n")).ok()?;
+        if !self.is_valid_for(&old) || old.missing_letters() != layout.missing_letters() {
+            return None;
+        }
+        let unique: std::collections::HashSet<_> = self.order.iter().copied().collect();
+        if unique.len() != self.order.len()
+            || layout.iter().any(|(_, _, c)| !unique.contains(&c)) {
+            return None;
+        }
+        let moved: Vec<_> = ('a'..='z')
+            .filter(|&c| old.location(c) != layout.location(c))
+            .collect();
+        let changed = |c: char| moved.contains(&c.to_ascii_lowercase());
+        for (i, &c) in self.order.iter().enumerate() {
+            if changed(c) {
+                self.stats[i] = KeyStats::default();
+                if i < self.unlocked && !self.relearn_keys.contains(&c) {
+                    self.relearn_keys.push(c);
+                }
+            }
+        }
+        self.trigrams.retain(|keys, _| !keys.chars().any(changed));
+        self.weak_pairs.retain(|w| !w.pair.iter().copied().any(changed));
+        if !moved.is_empty() {
+            // Mixed line aggregates cannot be attributed to specific letters.
+            self.pattern_lines.clear();
+        }
+        self.layout_rows = layout.rows_as_strings();
+        Some(moved)
+    }
+
+    pub fn relearn_focus(&self, t: Targets) -> Option<char> {
+        let ws = self.word_starts();
+        self.relearn_keys.iter().copied()
+            .find(|&c| self.is_unlocked(c) && self.stats(c).is_some_and(|s| !s.mastered(t, ws)))
+    }
+
+    pub fn finish_relearning(&mut self, t: Targets) {
+        let ws = self.word_starts();
+        let done: Vec<_> = self.relearn_keys.iter().copied()
+            .filter(|&c| self.stats(c).is_some_and(|s| s.mastered(t, ws))).collect();
+        self.relearn_keys.retain(|c| !done.contains(c));
     }
 
     pub fn unlocked_keys(&self) -> &[char] {
@@ -429,6 +481,49 @@ mod tests {
     fn profile() -> Profile {
         let l = Layout::qwerty();
         Profile::new(&l, &make_plan(&l, &WordList::english()))
+    }
+
+    #[test]
+    fn migrate_keeps_unchanged_keys_and_patterns() {
+        let old = Layout::parse("mine", "buof.zmlgv\nrien.jat.d\nwxys.qhkcp").unwrap();
+        let new = Layout::load("mine", None).unwrap();
+        let mut p = Profile::new(&old, &make_plan(&old, &WordList::korean()));
+        p.enter_pattern_training(35.0);
+        p.general_training = true;
+        for c in ['b', 'q', 'j', 'z', 'Q', 'T'] {
+            p.record(c, fast());
+        }
+        for tri in ["bui", "qub", "jab", "zab", "Qab", "Tab"] {
+            p.record_trigram(tri.into(), TrigramSample { ms: Some(200), clean: true });
+        }
+        p.record_pair('b', 'q', false);
+        p.record_pair('b', 'u', false);
+        p.record_pattern_line(35.0, 1.0);
+        let old_order = p.order.clone();
+        assert_eq!(p.migrate_layout(&new), Some(vec!['j', 'q', 'z']));
+        assert!(p.is_valid_for(&new));
+        assert_eq!(p.order, old_order);
+        assert_eq!(p.unlocked, p.order.len());
+        assert_eq!(p.target_wpm, Some(35.0));
+        assert!(p.pattern_training && p.general_training);
+        for c in ['q', 'j', 'z', 'Q'] {
+            assert_eq!(p.stats(c).unwrap().count(), 0);
+            assert!(p.relearn_keys.contains(&c));
+        }
+        for c in ['b', 'T'] {
+            assert_eq!(p.stats(c).unwrap().count(), 1);
+        }
+        assert_eq!(p.trigrams.len(), 2);
+        assert!(p.trigrams.contains_key("bui") && p.trigrams.contains_key("Tab"));
+        assert_eq!(p.weak_pairs.len(), 1);
+        assert_eq!(p.weak_pairs[0].pair, ['b', 'u']);
+        assert!(p.pattern_lines.is_empty());
+        assert!(p.relearn_focus(T).is_some());
+        let key = p.relearn_focus(T).unwrap();
+        for _ in 0..MIN_SAMPLES { p.record(key, fast()); }
+        p.finish_relearning(T);
+        assert!(!p.relearn_keys.contains(&key));
+        assert!(p.is_valid_for(&new));
     }
 
     #[test]

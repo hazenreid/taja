@@ -1,7 +1,7 @@
 //! 10×3 키보드 레이아웃.
 //!
 //! 레이아웃 파일은 텍스트 3줄이고, 줄마다 글자 10개입니다 (공백은 무시).
-//! 영어 글자(a~z)가 아닌 칸은 모두 빈 칸(키 없음)으로 처리합니다.
+//! 기존 단일 레이어 파일은 글자만 읽습니다. BASE/RAISE/LOWER 형식은 모든 물리 키를 읽습니다.
 //! 손가락, 시작 키, 언락 순서는 모두 위치로부터 자동 계산합니다.
 
 pub mod cost;
@@ -23,10 +23,33 @@ const BLANK: char = ' ';
 /// 레이아웃에 최소한 있어야 하는 영어 글자 수.
 const MIN_LETTERS: usize = 5;
 
+pub type Grid = [[char; COLS]; ROWS];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Base,
+    Raise,
+    Lower,
+}
+
+impl Layer {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Base => "BASE",
+            Self::Raise => "RAISE",
+            Self::Lower => "LOWER",
+        }
+    }
+}
+
+const LAYERS: [Layer; 3] = [Layer::Base, Layer::Raise, Layer::Lower];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub name: String,
-    pub keys: [[char; COLS]; ROWS],
+    keys: Grid,
+    raise: Option<Grid>,
+    lower: Option<Grid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +65,7 @@ pub enum ParseError {
         second: (usize, usize),
     },
     TooFewLetters(usize),
+    InvalidLayer(String),
 }
 
 impl fmt::Display for ParseError {
@@ -61,6 +85,7 @@ impl fmt::Display for ParseError {
                 second.0 + 1,
                 second.1 + 1
             ),
+            ParseError::InvalidLayer(message) => write!(f, "{message}"),
             ParseError::TooFewLetters(n) => {
                 write!(f, "only {n} letters (need at least {MIN_LETTERS})")
             }
@@ -72,6 +97,9 @@ impl std::error::Error for ParseError {}
 
 impl Layout {
     pub fn parse(name: &str, text: &str) -> Result<Self, ParseError> {
+        if text.lines().find(|line| !line.trim().is_empty()).is_some_and(|line| line.trim() == "BASE") {
+            return Self::parse_layers(name, text);
+        }
         let rows: Vec<Vec<char>> = text
             .lines()
             .map(|l| l.chars().filter(|c| !c.is_whitespace()).collect::<Vec<_>>())
@@ -98,6 +126,8 @@ impl Layout {
         let layout = Layout {
             name: name.to_string(),
             keys,
+            raise: None,
+            lower: None,
         };
         let positions: Vec<_> = layout.iter().collect();
         for (i, &(r1, c1, a)) in positions.iter().enumerate() {
@@ -111,6 +141,61 @@ impl Layout {
         }
 
         let letters = layout.iter().filter(|p| is_letter(p.2)).count();
+        if letters < MIN_LETTERS {
+            return Err(ParseError::TooFewLetters(letters));
+        }
+        Ok(layout)
+    }
+
+    /// p2anut layers.txt: three named layers, three rows of ten space-separated keys each.
+    /// Dot is a printable period; middle dot is the only empty slot.
+    fn parse_layers(name: &str, text: &str) -> Result<Self, ParseError> {
+        let lines: Vec<_> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.len() != 12 {
+            return Err(ParseError::InvalidLayer("expected BASE, RAISE and LOWER, each with 3 rows".into()));
+        }
+        let mut grids = [[[BLANK; COLS]; ROWS]; 3];
+        let mut seen = std::collections::HashSet::new();
+        for (i, layer) in LAYERS.into_iter().enumerate() {
+            if lines[i * 4] != layer.name() {
+                return Err(ParseError::InvalidLayer(format!("expected {}", layer.name())));
+            }
+            for r in 0..ROWS {
+                let row: Vec<_> = lines[i * 4 + r + 1].split_whitespace().collect();
+                if row.len() != COLS {
+                    return Err(ParseError::InvalidLayer(format!("{} row {}: expected {COLS} keys, found {}", layer.name(), r + 1, row.len())));
+                }
+                for (c, token) in row.into_iter().enumerate() {
+                    let ch = match token {
+                        "·" => BLANK,
+                        "␣" => '␣',
+                        "LEFT" | "←" => '←',
+                        "DOWN" | "↓" => '↓',
+                        "UP" | "↑" => '↑',
+                        "RIGHT" | "→" => '→',
+                        "TAB" | "⇥" => '⇥',
+                        "BSPC" | "⌫" => '⌫',
+                        "ESC" | "⎋" => '⎋',
+                        "ENT" | "↵" => '↵',
+                        _ if token.len() == 1 && token.as_bytes()[0].is_ascii_graphic() => {
+                            token.as_bytes()[0].to_ascii_lowercase() as char
+                        }
+                        _ => return Err(ParseError::InvalidLayer(format!("{} row {}: unknown key {token}", layer.name(), r + 1))),
+                    };
+                    if ch != BLANK && !seen.insert(ch) {
+                        return Err(ParseError::InvalidLayer(format!("duplicate key {ch} across layers")));
+                    }
+                    grids[i][r][c] = ch;
+                }
+            }
+        }
+        let layout = Self {
+            name: name.into(),
+            keys: grids[0],
+            raise: Some(grids[1]),
+            lower: Some(grids[2]),
+        };
+        let letters = layout.iter().count();
         if letters < MIN_LETTERS {
             return Err(ParseError::TooFewLetters(letters));
         }
@@ -143,22 +228,54 @@ impl Layout {
         Self::parse(name, &text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// 빈 칸을 뺀 (줄, 칸, 글자)를 모두 돌려줍니다.
-    pub fn iter(&self) -> impl Iterator<Item = (usize, usize, char)> + '_ {
-        self.keys
-            .iter()
-            .enumerate()
-            .flat_map(|(r, row)| row.iter().enumerate().map(move |(c, &ch)| (r, c, ch)))
-            .filter(|p| p.2 != BLANK)
+    pub fn is_layered(&self) -> bool {
+        self.raise.is_some()
     }
 
-    /// 그 자리의 키. 빈 칸이면 None.
-    pub fn key_at(&self, row: usize, col: usize) -> Option<char> {
-        Some(self.keys[row][col]).filter(|&c| c != BLANK)
+    pub fn grid(&self, layer: Layer) -> Option<&Grid> {
+        match layer {
+            Layer::Base => Some(&self.keys),
+            Layer::Raise => self.raise.as_ref(),
+            Layer::Lower => self.lower.as_ref(),
+        }
+    }
+
+    /// All letters across layers; punctuation and controls do not enter adaptive practice.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, usize, char)> + '_ {
+        LAYERS.into_iter()
+            .filter_map(|layer| self.grid(layer))
+            .flat_map(|grid| grid.iter().enumerate().flat_map(|(r, row)| {
+                row.iter().enumerate().map(move |(c, &ch)| (r, c, ch))
+            }))
+            .filter(|p| is_letter(p.2))
+    }
+
+    /// Actual physical location, including the layer (uppercase letters use Shift).
+    pub fn location(&self, ch: char) -> Option<(Layer, usize, usize)> {
+        let key = if ch == ' ' { '␣' } else { ch.to_ascii_lowercase() };
+        for layer in LAYERS {
+            if let Some(grid) = self.grid(layer) {
+                for (r, row) in grid.iter().enumerate() {
+                    if let Some(c) = row.iter().position(|&c| c == key && c != BLANK) {
+                        return Some((layer, r, c));
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn position(&self, ch: char) -> Option<(usize, usize)> {
-        self.iter().find(|p| p.2 == ch).map(|p| (p.0, p.1))
+        self.location(ch).map(|(_, r, c)| (r, c))
+    }
+
+    /// With no hint, never reveal the next layer in advance.
+    pub fn hint_layer(&self, hint: Option<char>) -> Layer {
+        hint.and_then(|ch| self.location(ch)).map_or(Layer::Base, |p| p.0)
+    }
+
+    pub fn layer_key_at(&self, layer: Layer, row: usize, col: usize) -> Option<char> {
+        self.grid(layer).map(|grid| grid[row][col]).filter(|&c| c != BLANK)
     }
 
     /// a~z 중 레이아웃에 없는 글자.
@@ -166,17 +283,23 @@ impl Layout {
         ('a'..='z').filter(|&c| self.position(c).is_none()).collect()
     }
 
-    /// 프로필이 같은 레이아웃용인지 확인할 때 쓰는 3줄 문자열.
+    /// Canonical profile signature. Preserve the old 3-row format for single-layer layouts.
     pub fn rows_as_strings(&self) -> Vec<String> {
-        self.keys
-            .iter()
-            .map(|r| {
-                r.iter()
-                    .map(|&c| if c == BLANK { EMPTY_MARK } else { c })
-                    .collect()
-            })
-            .collect()
+        if !self.is_layered() {
+            return self.keys.iter().map(|row| row.iter()
+                .map(|&c| if c == BLANK { EMPTY_MARK } else { c }).collect()).collect();
+        }
+        let mut lines = Vec::new();
+        for layer in LAYERS {
+            lines.push(layer.name().to_owned());
+            for row in self.grid(layer).expect("complete layered layout") {
+                lines.push(row.iter().map(|&c| (if c == BLANK { '·' } else { c }).to_string())
+                    .collect::<Vec<_>>().join(" "));
+            }
+        }
+        lines
     }
+
 }
 
 pub fn is_letter(ch: char) -> bool {
@@ -188,22 +311,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_mine_layout_has_all_letters_and_fixed_non_letter_positions() {
+    fn shared_mine_layout_has_all_letters_and_printable_keys() {
         let layout = Layout::load("mine", None).unwrap();
         assert!(layout.missing_letters().is_empty());
         assert_eq!(layout.iter().count(), 26);
-        for (r, c) in [(0, 4), (1, 4), (1, 8), (2, 4)] {
-            assert_eq!(layout.key_at(r, c), None);
-        }
-        assert_eq!(layout.key_at(1, 0), Some('r'));
-        assert_eq!(layout.key_at(0, 8), Some('g'));
+        assert_eq!(layout.location('q'), Some((Layer::Raise, 0, 3)));
+        assert_eq!(layout.location('j'), Some((Layer::Raise, 1, 3)));
+        assert_eq!(layout.location('z'), Some((Layer::Raise, 1, 0)));
+        assert_eq!(layout.location('Q'), layout.location('q'));
+        assert_eq!(layout.location('5'), Some((Layer::Lower, 1, 7)));
+        assert_eq!(layout.location('.'), Some((Layer::Raise, 1, 7)));
+        assert_eq!(layout.location(' '), Some((Layer::Base, 1, 8)));
+        assert_eq!(layout.location('%'), Some((Layer::Base, 0, 4)));
+        assert_eq!(layout.hint_layer(None), Layer::Base);
+        assert_eq!(layout.hint_layer(Some('q')), Layer::Raise);
+        assert_eq!(layout.hint_layer(Some('5')), Layer::Lower);
+        assert_eq!(layout, Layout::parse("mine", &layout.rows_as_strings().join("\n")).unwrap());
+    }
+
+    #[test]
+    fn rejects_bad_layer_file() {
+        let text = include_str!("../../layouts/mine.txt");
+        assert!(Layout::parse("bad", &text.replace("q ·", "b ·")).is_err());
+        assert!(Layout::parse("bad", &text.replace("LOWER", "ADJUST")).is_err());
+        assert!(Layout::parse("bad", &text.replace("7 8 9", "7 8")).is_err());
     }
 
     #[test]
     fn parses_qwerty() {
         let l = Layout::qwerty();
         assert_eq!(l.keys[1][0], 'a');
-        assert_eq!(l.key_at(1, 9), None);
+        assert_eq!(l.layer_key_at(Layer::Base, 1, 9), None);
         assert_eq!(l.iter().count(), 26);
         assert_eq!(l.position('e'), Some((0, 2)));
         assert!(l.missing_letters().is_empty());
@@ -219,8 +357,8 @@ mod tests {
     fn non_letters_are_empty_slots() {
         let l = Layout::parse("mine", "pmal.zbfjy\ninerqxot.s\nkvgd..hcuw").unwrap();
         assert_eq!(l.iter().count(), 26);
-        assert_eq!(l.key_at(0, 4), None);
-        assert_eq!(l.key_at(0, 3), Some('l'));
+        assert_eq!(l.layer_key_at(Layer::Base, 0, 4), None);
+        assert_eq!(l.layer_key_at(Layer::Base, 0, 3), Some('l'));
         assert_eq!(l.position('.'), None);
         assert!(l.missing_letters().is_empty());
         assert_eq!(l.rows_as_strings()[2], "kvgd..hcuw");

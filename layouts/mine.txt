@@ -1,3 +1,12 @@
-buof.zmlgv
-rien.jat.d
-wxys.qhkcp
+BASE
+b u o f % ^ m l g v
+r i e n + ~ a t ␣ d
+w x y s @ · h k c p
+RAISE
+? < > q · · & = ' $
+z ( ) j · · _ . " ,
+! { } ; · · : / \ |
+LOWER
+# [ - ] · · 7 8 9 `
+LEFT DOWN UP RIGHT · · 4 5 6 0
+TAB BSPC ESC ENT · · 1 2 3 *

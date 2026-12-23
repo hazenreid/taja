@@ -54,6 +54,25 @@ pub fn load_profile(path: &Path) -> io::Result<Option<Profile>> {
     }
 }
 
+/// Save the original progress before a layout migration. Never overwrite a backup.
+pub fn backup_profile(path: &Path) -> io::Result<PathBuf> {
+    let bytes = fs::read(path)?;
+    for n in 1.. {
+        let backup = path.with_extension(format!("json.layout-{n}.bak"));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+            Ok(mut f) => {
+                use std::io::Write;
+                f.write_all(&bytes)?;
+                f.sync_all()?;
+                return Ok(backup);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// 임시 파일에 쓰고 이름을 바꿔서, 저장 중에 꺼져도 기존 파일이 망가지지 않게 합니다.
 pub fn save_profile(path: &Path, profile: &Profile) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -81,6 +100,10 @@ mod tests {
         let p = Profile::new(&l, &make_plan(&l, &WordList::english()));
         save_profile(&path, &p).unwrap();
         assert_eq!(load_profile(&path).unwrap(), Some(p));
+        let backup = backup_profile(&path).unwrap();
+        let second = backup_profile(&path).unwrap();
+        assert_ne!(backup, second);
+        assert_eq!(fs::read(&backup).unwrap(), fs::read(&path).unwrap());
         fs::remove_dir_all(dir).unwrap();
     }
 

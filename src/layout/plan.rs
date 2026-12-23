@@ -1,7 +1,7 @@
 //! 시작 키와 언락 순서를 레이아웃 위치와 단어 목록으로 자동 계산합니다.
 
 use super::cost::{cost, finger};
-use super::Layout;
+use super::{Layer, Layout};
 use crate::corpus::{Ngrams, SPACE};
 use crate::words::{WordList, key_bit, mask_of};
 
@@ -18,6 +18,8 @@ const FREQ_SHARE: f64 = 0.1;
 const ROLL_BONUS: f64 = 1.5;
 /// Shift를 같이 눌러야 하는 키는 이만큼 더 어렵다고 봅니다.
 const SHIFT_COST: f64 = 1.5;
+/// One-shot activation adds one thumb tap (index-home effort units).
+const LAYER_COST: f64 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -28,9 +30,9 @@ pub struct Plan {
 
 /// 키의 자리 비용. Shift 키(대문자)는 같은 자리 소문자 비용 + Shift 비용.
 pub fn key_cost(layout: &Layout, key: char) -> Option<f64> {
-    let (r, c) = layout.position(key.to_ascii_lowercase())?;
+    let (layer, r, c) = layout.location(key)?;
     let shift = if key.is_ascii_uppercase() { SHIFT_COST } else { 0.0 };
-    Some(cost(r, c) + shift)
+    Some(cost(r, c) + shift + if layer == Layer::Base { 0.0 } else { LAYER_COST })
 }
 
 /// 트라이그램마다 필요한 키(공백 제외)의 마스크와 점수(롤이면 ROLL_BONUS배).
@@ -111,9 +113,10 @@ pub fn make_plan(layout: &Layout, words: &WordList) -> Plan {
 pub fn is_roll(layout: &Layout, tri: [char; 3]) -> bool {
     let mut cols = [0usize; 3];
     for (i, &c) in tri.iter().enumerate() {
-        match layout.position(c.to_ascii_lowercase()) {
-            Some((_, col)) => cols[i] = col,
-            None => return false,
+        if !c.is_ascii_alphabetic() { return false; }
+        match layout.location(c) {
+            Some((Layer::Base, _, col)) => cols[i] = col,
+            _ => return false,
         }
     }
     let [a, b, c] = cols.map(finger);
@@ -297,6 +300,15 @@ mod tests {
             .collect();
         shifts.sort();
         assert_eq!(shifts, ['E', 'O', 'P', 'Q', 'R', 'T', 'W'], "{:?}", plan.order);
+    }
+
+    #[test]
+    fn layer_taps_cost_extra_and_interrupt_rolls() {
+        let l = Layout::load("mine", None).unwrap();
+        assert!(is_roll(&l, ['u', 'o', 'f']));
+        assert!(!is_roll(&l, ['u', 'o', 'q']));
+        assert_eq!(key_cost(&l, 'q').unwrap(), key_cost(&l, 'f').unwrap() + LAYER_COST);
+        assert_eq!(key_cost(&l, 'Q').unwrap(), key_cost(&l, 'q').unwrap() + SHIFT_COST);
     }
 
     #[test]

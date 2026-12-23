@@ -18,11 +18,11 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::app::HINT_DELAY;
 use crate::hangul;
-use crate::layout::{COLS, Layout};
+use crate::layout::Layout;
 use crate::lesson::{Lesson, Outcome};
 use crate::target::Target;
 use crate::words::line::Item;
-use crate::words::{keyboard_cell, Lang, char_width};
+use crate::words::{Lang, char_width};
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -700,32 +700,9 @@ fn draw(f: &mut Frame, app: &BookApp) {
         // Same ortholinear keyboard layout as the trainer. No locked/mastered colors.
         // Match adaptive practice: a wrong key or a timed hesitation reveals the hint.
         let hint = app.lesson.is_blocked().then(|| app.lesson.current()).flatten();
-        let mut rows = Vec::new();
-        for (r, row) in app.layout.keys.iter().enumerate() {
-            let mut spans = Vec::new();
-            for c in 0..row.len() {
-                if c == COLS / 2 { spans.push(Span::raw("  ")); }
-                if let Some(ch) = app.layout.key_at(r, c) {
-                    let label = app.lang.key_label(ch);
-                    let cell = keyboard_cell(&label);
-                    let style = if hint == Some(ch) {
-                        Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
-                    } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
-                        Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD)
-                    } else { Style::new().fg(Color::White) };
-                    spans.push(Span::styled(cell, style));
-                } else {
-                    spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
-                }
-                spans.push(Span::raw(" "));
-            }
-            rows.push(Line::from(spans));
-        }
-        let title = match hint {
-            Some(c) if c.is_ascii_punctuation() || c.is_ascii_digit() => format!(" Keyboard · type {c} "),
-            Some(c) if c.is_ascii_uppercase() => format!(" Keyboard · Shift + {} ", c.to_ascii_lowercase()),
-            _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
-        };
+        let (rows, title) = crate::ui::keyboard_rows(&app.layout, app.lang, hint, |_| {
+            Style::new().fg(Color::White)
+        });
         f.render_widget(Paragraph::new(rows).alignment(Alignment::Center)
             .block(Block::new().borders(Borders::ALL).title(title)), keyboard);
     }
@@ -884,6 +861,34 @@ mod tests {
         assert_eq!(app.until_hint(now + HINT_DELAY), None);
         app.tick(now + Duration::from_secs(10));
         assert!(!app.lesson.is_blocked()); // spaces have no timed hint
+    }
+
+    #[test]
+    fn epub_renders_layer_hints_for_letters_numbers_and_symbols() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let book = Book { text: "aq5.".chars().collect(), id: "test".into() };
+        let mut app = BookApp::new(book, Layout::load("mine", None).unwrap(), Lang::En,
+            PathBuf::new(), "Test".into(), 0);
+        app.start_line(0);
+        let title = |app: &BookApp| {
+            let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            let buf = term.backend().buffer();
+            (0..24).map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<Vec<_>>().join(""))
+                .find(|line| line.contains("Keyboard")).unwrap()
+        };
+        let now = Instant::now();
+        assert!(title(&app).contains("BASE"));
+        app.type_char('a', now).unwrap();
+        app.tick(now + HINT_DELAY);
+        assert!(title(&app).contains("RAISE → q"));
+        app.type_char('q', now + HINT_DELAY).unwrap();
+        assert!(title(&app).contains("BASE"));
+        app.tick(now + HINT_DELAY * 2);
+        assert!(title(&app).contains("LOWER → 5"));
+        app.type_char('5', now + HINT_DELAY * 2).unwrap();
+        app.tick(now + HINT_DELAY * 3);
+        assert!(title(&app).contains("RAISE → ."));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 
 use crate::app::{App, HINT_DELAY};
-use crate::layout::COLS;
+use crate::layout::{COLS, ROWS, Layer, Layout};
 use crate::progress::WordStarts;
 use crate::words::{Lang, char_width, display_width, keyboard_cell};
 
@@ -203,7 +203,9 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
-    let focus = if app.profile.pattern_training {
+    let focus = if let Some(key) = app.profile.relearn_focus(app.targets) {
+        format!(" relearn: {} ", app.label(key))
+    } else if app.profile.pattern_training {
         let patterns: Vec<String> = app.focus_trigrams.iter()
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();
@@ -237,30 +239,9 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
     let focus = app.focus();
     let ws = app.profile.word_starts();
 
-    let mut lines: Vec<Line> = Vec::new();
-    for (r, row) in app.layout.keys.iter().enumerate() {
-        // 격자(오소리니어) 배열: 줄마다 들여쓰지 않아서 키가 세로로 맞춰집니다.
-        let mut spans = Vec::new();
-        for c in 0..row.len() {
-            if c == COLS / 2 {
-                spans.push(Span::raw("  "));
-            }
-            match app.layout.key_at(r, c) {
-                Some(ch) => {
-                    let label = app.label(ch);
-                    let cell = keyboard_cell(&label);
-                    spans.push(Span::styled(cell, key_style(app, ch, next, focus, ws)));
-                }
-                None => {
-                    spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
-                }
-            }
-            spans.push(Span::raw(" "));
-        }
-        lines.push(Line::from(spans));
-    }
-
-    let title = format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64());
+    let (lines, title) = keyboard_rows(&app.layout, app.lang(), next, |ch| {
+        key_style(app, ch, focus, ws)
+    });
     let block = Block::new().borders(Borders::ALL).title(title);
     f.render_widget(
         Paragraph::new(lines).alignment(Alignment::Center).block(block),
@@ -268,20 +249,56 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// `next`: 강조할 칠 키 (힌트가 떴을 때만 있음).
-fn key_style(app: &App, ch: char, next: Option<char>, focus: Option<char>, ws: WordStarts) -> Style {
-    if Some(ch) == next {
-        return Style::new()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD);
+/// One keyboard renderer for adaptive practice and EPUB. The OS only sends the
+/// resulting character, not the QMK layer state, so switch on a revealed hint.
+pub(crate) fn keyboard_rows(
+    layout: &Layout,
+    lang: Lang,
+    hint: Option<char>,
+    style_for: impl Fn(char) -> Style,
+) -> (Vec<Line<'static>>, String) {
+    let layer = layout.hint_layer(hint);
+    let mut lines = Vec::new();
+    for r in 0..ROWS {
+        let mut spans = Vec::new();
+        for c in 0..COLS {
+            if c == COLS / 2 { spans.push(Span::raw("  ")); }
+            if let Some(ch) = layout.layer_key_at(layer, r, c) {
+                let style = if hint == Some(ch) || (hint == Some(' ') && ch == '␣') {
+                    Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+                } else if hint.is_some_and(|h| h.is_ascii_uppercase() && h.to_ascii_lowercase() == ch) {
+                    Style::new().fg(Color::Black).bg(Color::Magenta).add_modifier(Modifier::BOLD)
+                } else {
+                    style_for(ch)
+                };
+                spans.push(Span::styled(keyboard_cell(&lang.key_label(ch)), style));
+            } else {
+                spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
+            }
+            spans.push(Span::raw(" "));
+        }
+        lines.push(Line::from(spans));
     }
-    // Shift 글자(예: ㅆ = Shift + t)를 칠 차례면 다른 색으로.
-    if next.is_some_and(|n| n.is_ascii_uppercase() && n.to_ascii_lowercase() == ch) {
-        return Style::new()
-            .fg(Color::Black)
-            .bg(Color::Magenta)
-            .add_modifier(Modifier::BOLD);
+
+    let title = match hint {
+        Some(ch) if layer != Layer::Base || layout.location(ch).is_some_and(|_| ch.is_ascii_uppercase()) => {
+            let key = ch.to_ascii_lowercase();
+            let shift = if ch.is_ascii_uppercase() { "Shift + " } else { "" };
+            let prefix = if layer == Layer::Base { String::new() } else { format!("{} → ", layer.name()) };
+            format!(" Keyboard · {prefix}{shift}{key} ")
+        }
+        Some(ch) if layout.location(ch).is_none() && (ch.is_ascii_punctuation() || ch.is_ascii_digit()) => {
+            format!(" Keyboard · type {ch} ")
+        }
+        _ if layout.is_layered() => format!(" Keyboard · BASE (hint after {}s) ", HINT_DELAY.as_secs_f64()),
+        _ => format!(" Keyboard (hint after {}s) ", HINT_DELAY.as_secs_f64()),
+    };
+    (lines, title)
+}
+
+fn key_style(app: &App, ch: char, focus: Option<char>, ws: WordStarts) -> Style {
+    if !ch.is_ascii_lowercase() {
+        return Style::new().fg(Color::DarkGray);
     }
     if !app.profile.is_unlocked(ch) {
         return Style::new().fg(Color::DarkGray);
@@ -572,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn korean_keyboard_shows_only_jamo_and_blank_marks() {
+    fn korean_keyboard_shows_jamo_and_physical_symbols() {
         let layout = Layout::load("mine", None).unwrap();
         let words = WordList::korean();
         let profile = Profile::new(&layout, &make_plan(&layout, &words));
@@ -582,9 +599,38 @@ mod tests {
         let lines = screen(&app, 80, 24);
         let top = lines.iter().position(|l| l.contains("Keyboard")).unwrap();
         let keys = lines[top + 1..=top + 3].join("");
-        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 4, "{keys}");
-        assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 26, "{keys}");
-        assert!(!keys.contains('^') && !keys.contains('@') && !keys.contains('한') && !keys.contains("SP"));
+        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 1, "{keys}");
+        assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 23, "{keys}");
+        assert!(keys.contains('^') && keys.contains('@') && !keys.contains('한'));
+    }
+
+    #[test]
+    fn keyboard_reveals_required_layer_only_during_hint() {
+        let layout = Layout::load("mine", None).unwrap();
+        let render = |hint| keyboard_rows(&layout, Lang::En, hint, |_| Style::new());
+        let highlighted = |rows: Vec<Line<'static>>, color| -> Vec<char> {
+            rows.into_iter().flat_map(|line| line.spans)
+                .filter(|span| span.style.bg == Some(color))
+                .flat_map(|span| span.content.chars().filter(|c| !c.is_whitespace()).collect::<Vec<_>>())
+                .collect()
+        };
+        let (base, title) = render(None);
+        assert!(title.contains("BASE"));
+        assert!(highlighted(base, Color::Cyan).is_empty());
+        let (raise, title) = render(Some('q'));
+        assert!(title.contains("RAISE → q"));
+        assert_eq!(highlighted(raise, Color::Cyan), vec!['q']);
+        let (raise, title) = render(Some('Q'));
+        assert!(title.contains("RAISE → Shift + q"));
+        assert_eq!(highlighted(raise, Color::Magenta), vec!['q']);
+        let (lower, title) = render(Some('5'));
+        assert!(title.contains("LOWER → 5"));
+        assert_eq!(highlighted(lower, Color::Cyan), vec!['5']);
+        let (raise, _) = render(Some('.'));
+        assert_eq!(highlighted(raise, Color::Cyan), vec!['.']);
+        let (ko, _) = keyboard_rows(&layout, Lang::Ko, Some('Q'), |_| Style::new());
+        assert_eq!(highlighted(ko, Color::Magenta), vec!['ㅂ']);
+        assert!(render(None).1.contains("BASE"));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use corpus::Ngrams;
 use layout::Layout;
 use layout::plan::{Plan, make_plan_with};
 use progress::{Profile, Targets};
-use storage::{Paths, load_profile};
+use storage::{Paths, backup_profile, load_profile};
 use words::{Lang, WordList};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -184,10 +184,25 @@ fn run_app(args: Args) -> Result<(), String> {
             }
             (p, None)
         }
-        (false, Ok(Some(_))) => (
-            Profile::new(&layout, &new_plan()?.0),
-            Some("Layout changed, starting progress over".to_string()),
-        ),
+        (false, Ok(Some(mut p))) => {
+            // Always preserve the old file before changing the profile.
+            backup_profile(&save_path).map_err(|e| format!("Cannot back up progress: {e}"))?;
+            if let Some(moved) = p.migrate_layout(&layout) {
+                if p.start_len == 0 {
+                    p.start_len = new_plan()?.0.start_len.min(p.order.len());
+                }
+                let keys: String = moved.iter().collect();
+                let message = if keys.is_empty() {
+                    "Layout updated; letter progress preserved".to_string()
+                } else {
+                    format!("Layout updated; relearning {keys}, other progress preserved")
+                };
+                (p, Some(message))
+            } else {
+                (Profile::new(&layout, &new_plan()?.0),
+                    Some("Incompatible layout; previous progress backed up".to_string()))
+            }
+        },
         (false, Err(e)) => {
             return Err(format!(
                 "cannot read progress file ({}): {e}",
