@@ -207,12 +207,8 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
         let patterns: Vec<String> = app.focus_trigrams.iter()
             .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
             .collect();
-        if app.uses_three_phase() {
-            format!(" focus: {} · {:.0}% / {:.0}% ", patterns.join(", "),
-                app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)
-        } else {
-            format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
-        }
+        format!(" focus: {} · {:.1}% / {:.0}% ", patterns.join(", "),
+            app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)
     } else {
         app.focus().map(|c| format!(" focus: {} ", app.label(c))).unwrap_or_default()
     };
@@ -313,17 +309,30 @@ fn key_style(app: &App, ch: char, focus: Option<char>, ws: WordStarts) -> Style 
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
-    // Individual-key gates and bars are only part of phase 1.
-    // Korean phase 1 also uses the compact progress summary.
-    if app.profile.pattern_training || app.uses_three_phase() {
-        let line = if app.profile.pattern_training {
-            format!("Core trigrams: {:.1}% / {:.0}% · {} measured",
-                app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0,
-                app.profile.trigrams.len())
-        } else {
-            format!("Keys unlocked: {}/{} · {} trigrams measured",
-                app.profile.unlocked, app.profile.order.len(), app.profile.trigrams.len())
-        };
+    // Individual-key gates and bars are only part of phase 1. Show both
+    // completed mastery and partial skill progress during trigram training.
+    if app.profile.pattern_training {
+        let mut lines = vec![
+            Line::from(format!("Core trigrams: {:.1}% / {:.0}% mastered", app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0)),
+            Line::from(format!("Learning progress: {:.1}% · {} measured", app.pattern_progress() * 100.0, app.profile.trigrams.len())),
+        ];
+        for keys in &app.focus_trigrams {
+            let label = keys.chars().map(|c| app.label(c)).collect::<Vec<_>>().join("");
+            let stats = app.profile.trigrams.get(keys);
+            let progress = stats.map_or(0.0, |s| s.progress(app.targets));
+            let valid = stats.map_or(0, |s| s.timed_count());
+            let speed = stats.filter(|s| s.timed_count() > 0).map_or_else(|| "—".into(), |s| app.speed(s.wpm()));
+            let accuracy = stats.map_or_else(|| "—".into(), |s| format!("{:.0}%", s.accuracy() * 100.0));
+            let line = format!("{label}: {:.1}% · {}/{} valid · {speed} · {accuracy}", progress * 100.0,
+                valid, crate::trigram::MIN_SAMPLES);
+            lines.push(Line::styled(line, Style::new().fg(if progress >= 1.0 { Color::Green } else { Color::White })));
+        }
+        f.render_widget(Paragraph::new(lines).block(Block::new().borders(Borders::ALL).title(" Trigram progress ")), area);
+        return;
+    }
+    if app.uses_three_phase() {
+        let line = format!("Keys unlocked: {}/{} · {} trigrams measured",
+            app.profile.unlocked, app.profile.order.len(), app.profile.trigrams.len());
         f.render_widget(Paragraph::new(line).block(Block::new().borders(Borders::ALL).title(" Progress ")), area);
         return;
     }
@@ -493,8 +502,14 @@ mod tests {
         let mut app = app_with(26, 20);
         app.profile.enter_pattern_training(30.0);
         app.regenerate();
+        let focus = app.focus_trigrams[0].clone();
+        for _ in 0..crate::trigram::MIN_SAMPLES / 2 {
+            app.profile.record_trigram(focus.clone(), crate::trigram::TrigramSample { ms: Some(300), clean: true });
+        }
         let lines = screen(&app, 100, 40);
-        assert!(lines.iter().any(|line| line.contains("Core trigrams:")));
+        assert!(lines.iter().any(|line| line.contains("Core trigrams:") && line.contains("/ 95% mastered")));
+        assert!(lines.iter().any(|line| line.contains("Learning progress:")));
+        assert!(lines.iter().any(|line| line.contains(&format!("{focus}: 50.0%")) && line.contains("5/10 valid")));
         assert!(!lines.iter().any(|line| line.contains("Per-key progress")));
         assert!(app.profile.unlocked_keys().iter().all(|&k| !has_entry(&lines, k)));
         assert_eq!(app.focus(), None);

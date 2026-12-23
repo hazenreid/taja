@@ -11,7 +11,7 @@ use crate::words::line::Item;
 use crate::words::{WordList, display_width, mask_of};
 
 const WINDOW: usize = 30;
-const MIN_SAMPLES: usize = 10;
+pub(crate) const MIN_SAMPLES: usize = 10;
 const CORE_LIMIT: usize = 200;
 const FOCUS_COUNT: usize = 3;
 const FOCUS_SHARE: f64 = 0.6;
@@ -48,7 +48,7 @@ impl TrigramStats {
         self.samples.iter().filter(|s| s.clean).count() as f64 / self.samples.len() as f64
     }
 
-    fn timed_count(&self) -> usize {
+    pub(crate) fn timed_count(&self) -> usize {
         self.samples.iter().filter(|s| s.clean && s.ms.is_some()).count()
     }
 
@@ -63,7 +63,7 @@ impl TrigramStats {
         24_000.0 / (sum / count as f64).max(2.0)
     }
 
-    fn progress(&self, t: Targets) -> f64 {
+    pub(crate) fn progress(&self, t: Targets) -> f64 {
         (self.wpm() / t.wpm)
             .min(self.accuracy() / t.accuracy)
             .min(self.timed_count() as f64 / MIN_SAMPLES as f64)
@@ -142,6 +142,15 @@ impl Trainer {
         core.iter()
             .filter(|p| stats.get(&p.keys).is_some_and(|s| s.mastered(t)))
             .map(|p| p.frequency).sum::<f64>() / total
+    }
+
+    /// Frequency-weighted partial progress, unlike mastery which only counts completed patterns.
+    /// For display only: the promotion gate continues to use mastery().
+    pub fn learning_progress(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> f64 {
+        let core = &self.patterns[..self.core_len];
+        let total: f64 = core.iter().map(|p| p.frequency).sum();
+        if total == 0.0 { return 1.0; }
+        core.iter().map(|p| p.frequency * stats.get(&p.keys).map_or(0.0, |s| s.progress(t))).sum::<f64>() / total
     }
 
     pub fn focus(&self, stats: &HashMap<String, TrigramStats>, t: Targets) -> Vec<String> {
@@ -279,7 +288,13 @@ mod tests {
         assert_eq!(trainer.focus(&stats, t), vec!["the".to_string(), "ing".to_string()]);
         assert_eq!(trainer.mastery(&stats, t), 0.0);
         let mut s = TrigramStats::default();
-        for _ in 0..MIN_SAMPLES {
+        for _ in 0..MIN_SAMPLES / 2 {
+            s.record(TrigramSample { ms: Some(300), clean: true });
+        }
+        stats.insert("the".to_string(), s.clone());
+        assert_eq!(trainer.mastery(&stats, t), 0.0);
+        assert!((trainer.learning_progress(&stats, t) - 1.0 / 3.0).abs() < 1e-9);
+        for _ in MIN_SAMPLES / 2..MIN_SAMPLES {
             s.record(TrigramSample { ms: Some(300), clean: true });
         }
         stats.insert("the".to_string(), s);

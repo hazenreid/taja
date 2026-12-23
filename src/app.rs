@@ -130,6 +130,10 @@ impl App {
         self.trainer.mastery(&self.profile.trigrams, self.targets)
     }
 
+    pub fn pattern_progress(&self) -> f64 {
+        self.trainer.learning_progress(&self.profile.trigrams, self.targets)
+    }
+
     fn make_line(&mut self) -> Target {
         let focus = self.focus();
         self.focus_trigrams.clear();
