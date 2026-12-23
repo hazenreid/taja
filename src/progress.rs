@@ -478,6 +478,34 @@ mod tests {
     }
 
     #[test]
+    fn migrate_previous_three_layer_mine_without_reset() {
+        let old = Layout::parse("mine", r#"BASE
+b u o f % ^ m l g v
+r i e n + ~ a t ␣ d
+w x y s @ · h k c p
+RAISE
+? < > q · · & = ' $
+z ( ) j · · _ . " ,
+! { } ; · · : / \ |
+LOWER
+# [ - ] · · 7 8 9 `
+LEFT DOWN UP RIGHT · · 4 5 6 0
+TAB BSPC ESC ENT · · 1 2 3 *"#).unwrap();
+        let new = Layout::load("mine", None).unwrap();
+        let mut p = Profile::new(&old, &make_plan(&old, &WordList::english()));
+        p.enter_pattern_training(40.0);
+        p.general_training = true;
+        p.record('q', fast());
+        p.record_trigram("qub".into(), TrigramSample { ms: Some(200), clean: true });
+        p.record_pattern_line(40.0, 1.0);
+        let mut expected = p.clone();
+        expected.layout_rows = new.rows_as_strings();
+        assert!(p.migrate_layout(&new));
+        assert!(p.is_valid_for(&new));
+        assert_eq!(p, expected);
+    }
+
+    #[test]
     fn older_profile_defaults_to_trigram_training() {
         let mut value = serde_json::to_value(profile()).unwrap();
         let obj = value.as_object_mut().unwrap();

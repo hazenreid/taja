@@ -269,7 +269,8 @@ pub(crate) fn keyboard_rows(
                 } else {
                     style_for(ch)
                 };
-                spans.push(Span::styled(keyboard_cell(&lang.key_label(ch)), style));
+                let label = crate::layout::named_key_label(ch).map(str::to_owned).unwrap_or_else(|| lang.key_label(ch));
+                spans.push(Span::styled(keyboard_cell(&label), style));
             } else {
                 spans.push(Span::styled(keyboard_cell("·"), Style::new().fg(Color::DarkGray)));
             }
@@ -598,9 +599,9 @@ mod tests {
         let lines = screen(&app, 80, 24);
         let top = lines.iter().position(|l| l.contains("Keyboard")).unwrap();
         let keys = lines[top + 1..=top + 3].join("");
-        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 1, "{keys}");
+        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 6, "{keys}");
         assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 23, "{keys}");
-        assert!(keys.contains('^') && keys.contains('@') && !keys.contains('한'));
+        assert!(!keys.contains('^') && !keys.contains('@') && !keys.contains('한'));
     }
 
     #[test]
@@ -625,6 +626,12 @@ mod tests {
         let (lower, title) = render(Some('5'));
         assert!(title.contains("LOWER → 5"));
         assert_eq!(highlighted(lower, Color::Cyan), vec!['5']);
+        for symbol in ['+', '$', '%', '`', '@'] {
+            let (adjust, title) = render(Some(symbol));
+            assert!(title.contains(&format!("ADJUST → {symbol}")));
+            assert!(adjust.iter().any(|row| row.spans.iter().any(|span| span.content.contains("F12"))));
+            assert_eq!(highlighted(adjust, Color::Cyan), vec![symbol]);
+        }
         let (raise, _) = render(Some('.'));
         assert_eq!(highlighted(raise, Color::Cyan), vec!['.']);
         let (ko, _) = keyboard_rows(&layout, Lang::Ko, Some('Q'), |_| Style::new());

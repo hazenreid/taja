@@ -32,7 +32,12 @@ pub struct Plan {
 pub fn key_cost(layout: &Layout, key: char) -> Option<f64> {
     let (layer, r, c) = layout.location(key)?;
     let shift = if key.is_ascii_uppercase() { SHIFT_COST } else { 0.0 };
-    Some(cost(r, c) + shift + if layer == Layer::Base { 0.0 } else { LAYER_COST })
+    let activation = match layer {
+        Layer::Base => 0.0,
+        Layer::Raise | Layer::Lower => LAYER_COST,
+        Layer::Adjust => 2.0 * LAYER_COST,
+    };
+    Some(cost(r, c) + shift + activation)
 }
 
 /// 트라이그램마다 필요한 키(공백 제외)의 마스크와 점수(롤이면 ROLL_BONUS배).
@@ -309,6 +314,7 @@ mod tests {
         assert!(!is_roll(&l, ['u', 'o', 'q']));
         assert_eq!(key_cost(&l, 'q').unwrap(), key_cost(&l, 'f').unwrap() + LAYER_COST);
         assert_eq!(key_cost(&l, 'Q').unwrap(), key_cost(&l, 'q').unwrap() + SHIFT_COST);
+        assert_eq!(key_cost(&l, '%').unwrap(), key_cost(&l, 'f').unwrap() + 2.0 * LAYER_COST);
     }
 
     #[test]

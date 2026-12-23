@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn epub_renders_layer_hints_for_letters_numbers_and_symbols() {
         use ratatui::{Terminal, backend::TestBackend};
-        let book = Book { text: "aq5.".chars().collect(), id: "test".into() };
+        let book = Book { text: "aq5.%".chars().collect(), id: "test".into() };
         let mut app = BookApp::new(book, Layout::load("mine", None).unwrap(), Lang::En,
             PathBuf::new(), "Test".into(), 0);
         app.start_line(0);
@@ -889,6 +889,9 @@ mod tests {
         app.type_char('5', now + HINT_DELAY * 2).unwrap();
         app.tick(now + HINT_DELAY * 3);
         assert!(title(&app).contains("RAISE → ."));
+        app.type_char('.', now + HINT_DELAY * 3).unwrap();
+        app.tick(now + HINT_DELAY * 4);
+        assert!(title(&app).contains("ADJUST → %"));
     }
 
     #[test]

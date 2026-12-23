@@ -92,20 +92,24 @@ zxcvbnm,./
 
 ```
 BASE
-b u o f % ^ m l g v
-r i e n + ~ a t ␣ d
-w x y s @ · h k c p
+b u o f · · m l g v
+r i e n · · a t ␣ d
+w x y s · · h k c p
 RAISE
-? < > q · · & = ' $
+? < > q · · & = ' ^
 z ( ) j · · _ . " ,
-! { } ; · · : / \ |
+! { } ; · · : \ / |
 LOWER
-# [ - ] · · 7 8 9 `
-LEFT DOWN UP RIGHT · · 4 5 6 0
-TAB BSPC ESC ENT · · 1 2 3 *
+# [ - ] · · 1 2 3 ~
+LEFT DOWN UP RIGHT · · 4 5 6 *
+TAB BSPC ESC ENT · · 7 8 9 0
+ADJUST
+· + $ % · INS F7 F8 F9 F12
+HOME PGDN PGUP END · CAPS F4 F5 F6 F11
+· ` @ MEDIA · DEL F1 F2 F3 F10
 ```
 
-이제 BASE/RAISE/LOWER를 읽습니다. p2anut의 결과 파일을 수정 없이 사용할 수 있습니다:
+BASE/RAISE/LOWER/ADJUST를 읽습니다. ADJUST가 없는 기존 3레이어 파일도 지원합니다. p2anut의 결과 파일을 수정 없이 사용할 수 있습니다:
 
 ```bash
 cargo run --release -- --layout /path/to/p2anut/test/layers.txt
@@ -113,9 +117,9 @@ cargo run --release -- --layout /path/to/p2anut/test/layers.txt
 
 각 레이어는 10개의 공백 구분 토큰을 가진 3개 행입니다. `·`는 빈 자리,
 `␣`는 스페이스이고 `.`은 마침표 키입니다. 기존 3×10 단일 레이어 파일(QWERTY 등)도 계속 지원합니다.
-평소 BASE를 보여주고 오타 또는 기존 1.5초 힌트가 발생하면 필요한 RAISE/LOWER를 보여줍니다.
+평소 BASE를 보여주고 오타 또는 기존 1.5초 힌트가 발생하면 필요한 RAISE/LOWER/ADJUST를 보여줍니다.
 QMK 원샷 키 상태를 직접 받는 것이 아니라 칠 글자에 해당하는 레이어를 안내합니다.
-일반 연습에서는 26개 알파벳(한글은 Shift 자모 포함)을 모두 연습하고, EPUB에서는 숫자와 심볼도 해당 위치를 표시합니다.
+일반 연습에서는 26개 알파벳(한글은 Shift 자모 포함)을 모두 연습하고, EPUB에서는 숫자와 심볼도 해당 위치를 표시합니다. MEDIA 토글과 기능키는 위치만 표시하며 연습 대상이 아닙니다.
 레이아웃 갱신 시 기존 진도 파일을 `*.json.layout-N.bak`으로 백업합니다.
 알파벳 집합이 같으면 이동한 키를 포함한 모든 키·트라이그램·속도·정확도 기록, 단계와 해금 상태를 그대로 보존하고 레이아웃 서명만 갱신합니다.
 알파벳 집합이 다르면 자동 초기화하지 않습니다. EPUB 읽기 진도도 별도로 유지됩니다.

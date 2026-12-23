@@ -1,7 +1,7 @@
 //! 10×3 키보드 레이아웃.
 //!
 //! 레이아웃 파일은 텍스트 3줄이고, 줄마다 글자 10개입니다 (공백은 무시).
-//! 기존 단일 레이어 파일은 글자만 읽습니다. BASE/RAISE/LOWER 형식은 모든 물리 키를 읽습니다.
+//! 기존 단일 레이어 파일은 글자만 읽습니다. BASE/RAISE/LOWER[/ADJUST] 형식은 모든 물리 키를 읽습니다.
 //! 손가락, 시작 키, 언락 순서는 모두 위치로부터 자동 계산합니다.
 
 pub mod cost;
@@ -25,11 +25,51 @@ const MIN_LETTERS: usize = 5;
 
 pub type Grid = [[char; COLS]; ROWS];
 
+// Non-printing ADJUST keys use distinct internal IDs; serialize the original
+// names and render short labels without treating these keys as letters.
+const NAMED_KEYS: [(char, &str, &str); 20] = [
+    ('\u{e000}', "HOME", "Hom"),
+    ('\u{e001}', "PGDN", "PgD"),
+    ('\u{e002}', "PGUP", "PgU"),
+    ('\u{e003}', "END", "End"),
+    ('\u{e004}', "INS", "Ins"),
+    ('\u{e005}', "CAPS", "Cap"),
+    ('\u{e006}', "DEL", "Del"),
+    ('\u{e007}', "MEDIA", "Med"),
+    ('\u{e008}', "F1", "F1"),
+    ('\u{e009}', "F2", "F2"),
+    ('\u{e00a}', "F3", "F3"),
+    ('\u{e00b}', "F4", "F4"),
+    ('\u{e00c}', "F5", "F5"),
+    ('\u{e00d}', "F6", "F6"),
+    ('\u{e00e}', "F7", "F7"),
+    ('\u{e00f}', "F8", "F8"),
+    ('\u{e010}', "F9", "F9"),
+    ('\u{e011}', "F10", "F10"),
+    ('\u{e012}', "F11", "F11"),
+    ('\u{e013}', "F12", "F12"),
+];
+
+pub fn named_key_label(ch: char) -> Option<&'static str> {
+    NAMED_KEYS.iter().find(|(id, _, _)| *id == ch).map(|(_, _, label)| *label)
+}
+
+fn key_token(ch: char) -> String {
+    if ch == BLANK {
+        "·".to_owned()
+    } else if let Some((_, token, _)) = NAMED_KEYS.iter().find(|(id, _, _)| *id == ch) {
+        (*token).to_owned()
+    } else {
+        ch.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Base,
     Raise,
     Lower,
+    Adjust,
 }
 
 impl Layer {
@@ -38,11 +78,12 @@ impl Layer {
             Self::Base => "BASE",
             Self::Raise => "RAISE",
             Self::Lower => "LOWER",
+            Self::Adjust => "ADJUST",
         }
     }
 }
 
-const LAYERS: [Layer; 3] = [Layer::Base, Layer::Raise, Layer::Lower];
+const LAYERS: [Layer; 4] = [Layer::Base, Layer::Raise, Layer::Lower, Layer::Adjust];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -50,6 +91,7 @@ pub struct Layout {
     keys: Grid,
     raise: Option<Grid>,
     lower: Option<Grid>,
+    adjust: Option<Grid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -128,6 +170,7 @@ impl Layout {
             keys,
             raise: None,
             lower: None,
+            adjust: None,
         };
         let positions: Vec<_> = layout.iter().collect();
         for (i, &(r1, c1, a)) in positions.iter().enumerate() {
@@ -147,16 +190,17 @@ impl Layout {
         Ok(layout)
     }
 
-    /// p2anut layers.txt: three named layers, three rows of ten space-separated keys each.
+    /// p2anut layers.txt: three or four named layers, three rows of ten space-separated keys each.
     /// Dot is a printable period; middle dot is the only empty slot.
     fn parse_layers(name: &str, text: &str) -> Result<Self, ParseError> {
         let lines: Vec<_> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        if lines.len() != 12 {
-            return Err(ParseError::InvalidLayer("expected BASE, RAISE and LOWER, each with 3 rows".into()));
+        if !matches!(lines.len(), 12 | 16) {
+            return Err(ParseError::InvalidLayer("expected BASE, RAISE, LOWER and optional ADJUST, each with 3 rows".into()));
         }
-        let mut grids = [[[BLANK; COLS]; ROWS]; 3];
+        let layer_count = lines.len() / 4;
+        let mut grids = [[[BLANK; COLS]; ROWS]; LAYERS.len()];
         let mut seen = std::collections::HashSet::new();
-        for (i, layer) in LAYERS.into_iter().enumerate() {
+        for (i, layer) in LAYERS.into_iter().take(layer_count).enumerate() {
             if lines[i * 4] != layer.name() {
                 return Err(ParseError::InvalidLayer(format!("expected {}", layer.name())));
             }
@@ -180,7 +224,9 @@ impl Layout {
                         _ if token.len() == 1 && token.as_bytes()[0].is_ascii_graphic() => {
                             token.as_bytes()[0].to_ascii_lowercase() as char
                         }
-                        _ => return Err(ParseError::InvalidLayer(format!("{} row {}: unknown key {token}", layer.name(), r + 1))),
+                        _ => NAMED_KEYS.iter().find(|(_, name, _)| *name == token)
+                            .map(|(id, _, _)| *id)
+                            .ok_or_else(|| ParseError::InvalidLayer(format!("{} row {}: unknown key {token}", layer.name(), r + 1)))?,
                     };
                     if ch != BLANK && !seen.insert(ch) {
                         return Err(ParseError::InvalidLayer(format!("duplicate key {ch} across layers")));
@@ -194,6 +240,7 @@ impl Layout {
             keys: grids[0],
             raise: Some(grids[1]),
             lower: Some(grids[2]),
+            adjust: (layer_count == 4).then_some(grids[3]),
         };
         let letters = layout.iter().count();
         if letters < MIN_LETTERS {
@@ -237,6 +284,7 @@ impl Layout {
             Layer::Base => Some(&self.keys),
             Layer::Raise => self.raise.as_ref(),
             Layer::Lower => self.lower.as_ref(),
+            Layer::Adjust => self.adjust.as_ref(),
         }
     }
 
@@ -291,10 +339,10 @@ impl Layout {
         }
         let mut lines = Vec::new();
         for layer in LAYERS {
+            let Some(grid) = self.grid(layer) else { continue; };
             lines.push(layer.name().to_owned());
-            for row in self.grid(layer).expect("complete layered layout") {
-                lines.push(row.iter().map(|&c| (if c == BLANK { '·' } else { c }).to_string())
-                    .collect::<Vec<_>>().join(" "));
+            for row in grid {
+                lines.push(row.iter().copied().map(key_token).collect::<Vec<_>>().join(" "));
             }
         }
         lines
@@ -322,11 +370,30 @@ mod tests {
         assert_eq!(layout.location('5'), Some((Layer::Lower, 1, 7)));
         assert_eq!(layout.location('.'), Some((Layer::Raise, 1, 7)));
         assert_eq!(layout.location(' '), Some((Layer::Base, 1, 8)));
-        assert_eq!(layout.location('%'), Some((Layer::Base, 0, 4)));
+        assert_eq!(layout.location('%'), Some((Layer::Adjust, 0, 3)));
+        assert_eq!(layout.location('0'), Some((Layer::Lower, 2, 9)));
+        assert_eq!(layout.location('^'), Some((Layer::Raise, 0, 9)));
+        assert_eq!(layout.location('~'), Some((Layer::Lower, 0, 9)));
+        assert_eq!(layout.location('\\'), Some((Layer::Raise, 2, 7)));
+        assert_eq!(layout.location('/'), Some((Layer::Raise, 2, 8)));
+        assert_eq!(layout.hint_layer(Some('@')), Layer::Adjust);
+        assert_eq!(layout.layer_key_at(Layer::Base, 0, 4), None);
+        assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 1, 0).unwrap()), Some("Hom"));
+        assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 2, 3).unwrap()), Some("Med"));
         assert_eq!(layout.hint_layer(None), Layer::Base);
         assert_eq!(layout.hint_layer(Some('q')), Layer::Raise);
         assert_eq!(layout.hint_layer(Some('5')), Layer::Lower);
         assert_eq!(layout, Layout::parse("mine", &layout.rows_as_strings().join("\n")).unwrap());
+    }
+
+    #[test]
+    fn legacy_three_layer_files_still_roundtrip() {
+        let old = "BASE\nb u o f % ^ m l g v\nr i e n + ~ a t ␣ d\nw x y s @ · h k c p\nRAISE\n? < > q · · & = ' $\nz ( ) j · · _ . \" ,\n! { } ; · · : / \\ |\nLOWER\n# [ - ] · · 7 8 9 `\nLEFT DOWN UP RIGHT · · 4 5 6 0\nTAB BSPC ESC ENT · · 1 2 3 *";
+        let old = Layout::parse("old", old).unwrap();
+        assert!(old.grid(Layer::Adjust).is_none());
+        assert_eq!(old.location('%'), Some((Layer::Base, 0, 4)));
+        assert_eq!(old.rows_as_strings().len(), 12);
+        assert_eq!(old, Layout::parse("old", &old.rows_as_strings().join("\n")).unwrap());
     }
 
     #[test]
@@ -335,6 +402,8 @@ mod tests {
         assert!(Layout::parse("bad", &text.replace("q ·", "b ·")).is_err());
         assert!(Layout::parse("bad", &text.replace("LOWER", "ADJUST")).is_err());
         assert!(Layout::parse("bad", &text.replace("7 8 9", "7 8")).is_err());
+        assert!(Layout::parse("bad", &text.replace("HOME", "UNKNOWN")).is_err());
+        assert!(Layout::parse("bad", &text.replace("HOME", "END")).is_err());
     }
 
     #[test]
