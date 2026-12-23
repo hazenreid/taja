@@ -6,6 +6,7 @@ description = "Terminal keyboard trainer that unlocks keys one at a time as you 
 readme = "README.md"
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 rand = "0.9"

@@ -78,7 +78,7 @@ struct Args {
     paths: bool,
 
     /// Letter/trigram stats (corpus.bin) for English key unlocks and pattern training
-    /// [default: assets/corpus.bin in the taja source folder, if it exists]
+    /// [default: assets/corpus.bin if present, otherwise assets/corpus.bin.gz]
     #[arg(long)]
     corpus: Option<String>,
 }
@@ -109,7 +109,7 @@ fn run_app(args: Args) -> Result<(), String> {
         }
         println!("Progress folder: {}", paths.profiles.display());
         println!("EPUB progress:   {}", paths.profiles.join("books").display());
-        println!("Corpus file:     {}", corpus::DEFAULT_CORPUS);
+        println!("Corpus file:     {}", corpus::default_path().display());
         return Ok(());
     }
     if !(1.0..=300.0).contains(&args.target_wpm) {
@@ -132,7 +132,7 @@ fn run_app(args: Args) -> Result<(), String> {
     let corpus: Option<Ngrams> = match lang {
         Lang::Ko => None,
         Lang::En => {
-            let default = std::path::Path::new(corpus::DEFAULT_CORPUS);
+            let default = corpus::default_path();
             let path = match &args.corpus {
                 Some(p) => Some(std::path::PathBuf::from(p)),
                 None if default.is_file() => Some(default.to_path_buf()),

@@ -1841,6 +1841,7 @@ dependencies = [
  "clap",
  "directories",
  "epub",
+ "flate2",
  "rand 0.9.5",
  "ratatui",
  "roxmltree",
