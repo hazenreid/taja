@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use crate::app::{App, HINT_DELAY};
 use crate::layout::COLS;
 use crate::progress::WordStarts;
-use crate::trigram::MASTERY_GOAL;
+use crate::trigram::{Stage, LINE_WINDOW, MASTERY_GOAL};
 use crate::words::{Lang, char_width, display_width};
 
 const BAR: usize = 8;
@@ -213,10 +213,23 @@ fn draw_practice(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let focus = if app.profile.pattern_training {
-        let patterns: Vec<String> = app.focus_trigrams.iter()
-            .map(|s| s.chars().map(|c| app.label(c)).collect::<Vec<_>>().join(""))
-            .collect();
-        format!(" focus: {} · {:.0}% ", patterns.join(", "), app.pattern_mastery() * 100.0)
+        let patterns: Vec<String> = app.focus_trigrams.iter().map(|s| {
+            let label = s.chars().map(|c| app.label(c)).collect::<String>();
+            if app.review_target.as_ref() == Some(s) { format!("{label} (review)") } else { label }
+        }).collect();
+        match app.stage {
+            Stage::Focus => {
+                let (done, total) = app.initial_pattern_progress();
+                format!(" Focus · {done}/{total}  {} ", patterns.join(", "))
+            }
+            Stage::Mixed => {
+                let remaining = app.profile.mixed_remaining;
+                let retry = if remaining > 0 { format!(" · {remaining} left") } else { String::new() };
+                format!(" Mixed · {:.1}% / {:.0}%{retry}  {} ", app.pattern_mastery() * 100.0,
+                    MASTERY_GOAL * 100.0, patterns.join(", "))
+            }
+            Stage::Test => format!(" Test · {}/{} ", app.profile.test_lines.as_ref().map_or(0, Vec::len) + 1, LINE_WINDOW),
+        }
     } else {
         app.focus().map(|c| format!(" focus: {} ", app.label(c))).unwrap_or_default()
     };
@@ -441,7 +454,8 @@ fn draw_pattern_progress(f: &mut Frame, app: &App, area: Rect) {
         let stats = app.profile.trigrams.get(keys);
         let p = stats.map_or(0.0, |s| s.progress(app.targets));
         let filled = (p * BAR as f64).floor() as usize;
-        let color = if p >= 1.0 { Color::Green }
+        let color = if app.review_target.as_deref() == Some(keys) { Color::Cyan }
+            else if p >= 1.0 { Color::Green }
             else if app.focus_trigrams.iter().any(|s| s.as_str() == keys) { Color::Yellow }
             else { Color::White };
         let label = keys.chars().map(|c| app.label(c)).collect::<Vec<_>>().join("");
@@ -508,6 +522,14 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("Mastery")));
         assert!(!lines.iter().any(|l| l.contains("Per-key progress")));
         assert!(app.focus().is_none());
+        assert!(lines.iter().any(|l| l.contains("Focus · 0/")));
+        app.profile.initial_trigrams = app.pattern_keys().map(str::to_owned).collect();
+        app.regenerate();
+        assert!(screen(&app, 100, 40).iter().any(|l| l.contains("Mixed ·")));
+        app.profile.test_lines = Some(vec![[50.0, 1.0]; 2]);
+        app.regenerate();
+        assert!(screen(&app, 100, 40).iter().any(|l| l.contains("Test · 3/5")));
+        assert!(app.focus_trigrams.is_empty());
     }
 
     fn screen(app: &App, w: u16, h: u16) -> Vec<String> {

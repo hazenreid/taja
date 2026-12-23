@@ -24,7 +24,46 @@ pub fn next_coverage(coverage: u8) -> u8 {
     normalize_coverage(coverage).saturating_add(COVERAGE_STEP).min(MAX_COVERAGE)
 }
 const FOCUS_COUNT: usize = 3;
-const FOCUS_SHARE: f64 = 0.9;
+const REVIEW_DAYS: [u64; 5] = [1, 3, 7, 14, 30];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    pub due: u64,
+    step: usize,
+    fresh: TrigramStats,
+    pub failed: bool,
+}
+
+impl Review {
+    pub fn new(now: u64) -> Self {
+        Self { due: now + 86_400, step: 0, fresh: TrigramStats::default(), failed: false }
+    }
+
+    // 기한 이후의 표본만 평가합니다. 이전에 잘 친 기록으로 복습을 통과할 수 없습니다.
+    pub fn observe(&mut self, sample: TrigramSample, t: Targets, now: u64) {
+        if now < self.due { return; }
+        self.fresh.record(sample);
+        if self.fresh.timed_count() < MIN_SAMPLES && self.fresh.samples.len() < WINDOW { return; }
+        if self.fresh.mastered(t) {
+            self.step = if self.failed { 0 } else { (self.step + 1).min(REVIEW_DAYS.len() - 1) };
+            self.due = now + REVIEW_DAYS[self.step] * 86_400;
+            self.failed = false;
+        } else {
+            self.failed = true;
+            self.step = 0;
+        }
+        self.fresh = TrigramStats::default();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage { Focus, Mixed, Test }
+
+impl Stage {
+    fn share(self) -> f64 {
+        match self { Self::Focus => 0.9, Self::Mixed => 0.7, Self::Test => 0.0 }
+    }
+}
 pub const MASTERY_GOAL: f64 = 0.80;
 pub const LINE_WINDOW: usize = 5;
 
@@ -209,12 +248,25 @@ impl Trainer {
         self.active_patterns().iter().map(|p| p.keys.as_str())
     }
 
-    /// 90% 확률로 취약 패턴 단어, 나머지는 사전 단어.
+    /// 빈도순 첫 순회 후에는 취약 패턴 두 개와 기한이 가장 오래 지난 복습 하나를 섞습니다.
+    pub fn mix_review(&self, focus: &mut Vec<String>, reviews: &HashMap<String, Review>, now: u64) -> Option<String> {
+        let (keys, review) = self.pattern_keys()
+            .filter_map(|k| reviews.get(k).map(|r| (k, r)))
+            .filter(|(_, r)| r.due <= now)
+            .min_by_key(|(_, r)| (!r.failed, r.due))?;
+        if !focus.iter().any(|k| k == keys) {
+            focus.truncate(FOCUS_COUNT - 1);
+            focus.push(keys.to_owned());
+        }
+        (!review.failed).then(|| keys.to_owned())
+    }
+
     pub fn build_line(
         &self,
         rng: &mut impl Rng,
         words: &WordList,
         focus: &[String],
+        stage: Stage,
         max_width: usize,
     ) -> Vec<Item> {
         let pools: Vec<_> = focus.iter().filter_map(|k| {
@@ -233,7 +285,7 @@ impl Trainer {
                 }).map(|i| (i, words.words[i].weight)).collect();
                 pick_weighted(rng, &options)
             };
-            let choice = if !pools.is_empty() && rng.random_bool(FOCUS_SHARE) {
+            let choice = if !pools.is_empty() && rng.random_bool(stage.share()) {
                 let i = rng.random_range(0..pools.len());
                 pick(rng, pools[i])
             } else {
@@ -255,6 +307,46 @@ mod tests {
     use super::*;
     use crate::words::Lang;
     use rand::{SeedableRng, rngs::StdRng};
+
+    #[test]
+    fn review_uses_only_due_samples_and_restarts_after_failure() {
+        let t = Targets { wpm: 60.0, accuracy: 0.9 };
+        let fast = TrigramSample { ms: Some(300), clean: true };
+        let mut review = Review::new(0);
+        assert_eq!(review.due, 86_400);
+        for days in [3, 7, 14, 30, 30] {
+            let now = review.due;
+            review.observe(fast, t, now - 1);
+            for _ in 1..MIN_SAMPLES { review.observe(fast, t, now); }
+            assert_eq!(review.due, now);
+            review.observe(fast, t, now);
+            assert_eq!(review.due, now + days * 86_400);
+        }
+        let now = review.due;
+        for _ in 0..MIN_SAMPLES {
+            review.observe(TrigramSample { ms: Some(800), clean: true }, t, now);
+        }
+        assert!(review.failed);
+        for _ in 0..MIN_SAMPLES { review.observe(fast, t, now); }
+        assert!(!review.failed);
+        assert_eq!(review.due, now + 86_400);
+    }
+
+    #[test]
+    fn due_review_replaces_third_slot_without_duplicates() {
+        let words = WordList::from_sources(Lang::En, &[("the ing and for you", 1.0)]);
+        let mut trainer = Trainer::new(&words, &('a'..='z').collect::<Vec<_>>(), &Ngrams::from_words(&words));
+        trainer.set_coverage(MAX_COVERAGE);
+        let mut focus: Vec<_> = trainer.pattern_keys().take(3).map(str::to_owned).collect();
+        let due = trainer.pattern_keys().nth(3).unwrap().to_owned();
+        let reviews = HashMap::from([(due.clone(), Review::new(0))]);
+        assert_eq!(trainer.mix_review(&mut focus, &reviews, 1), None);
+        for _ in 0..2 {
+            assert_eq!(trainer.mix_review(&mut focus, &reviews, 86_400), Some(due.clone()));
+            assert_eq!(focus.len(), 3);
+            assert_eq!(focus[2], due);
+        }
+    }
 
     #[test]
     fn uses_two_intervals_and_excludes_errors_from_speed() {
@@ -361,7 +453,7 @@ mod tests {
         assert_eq!(trainer.focus(&stats, t), vec!["ing".to_string()]);
         assert!((trainer.mastery(&stats, t) - 2.0 / 3.0).abs() < 1e-9);
         let mut rng = StdRng::seed_from_u64(4);
-        let line = trainer.build_line(&mut rng, &words, &["ing".to_string()], 40);
+        let line = trainer.build_line(&mut rng, &words, &["ing".to_string()], Stage::Focus, 40);
         assert!(!line.is_empty());
         assert!(line.iter().all(|w| w.real));
         assert!(line.iter().map(|w| display_width(&w.text)).sum::<usize>() + line.len() - 1 <= 40);

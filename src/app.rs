@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::hangul;
 use crate::corpus::Ngrams;
-use crate::trigram::{Trainer, MASTERY_GOAL, MAX_COVERAGE, next_coverage, normalize_coverage};
+use crate::trigram::{Review, Stage, LINE_WINDOW, Trainer, MASTERY_GOAL, MAX_COVERAGE, next_coverage, normalize_coverage};
 use crate::layout::Layout;
 use crate::layout::cost::{finger_name, row_name};
 use crate::lesson::{Lesson, Outcome};
@@ -49,6 +49,12 @@ pub struct App {
     rng: StdRng,
     trainer: Trainer,
     pub focus_trigrams: Vec<String>,
+    pub stage: Stage,
+    pub review_target: Option<String>,
+}
+
+fn unix_time() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 impl App {
@@ -87,6 +93,7 @@ impl App {
         // 이전 버전에서 기록했던 최대 범위 밖의 통계만 정리합니다.
         profile.trigrams.retain(|keys, _| trainer.tracks(keys));
         profile.initial_trigrams.retain(|keys| trainer.tracks(keys));
+        profile.reviews.retain(|keys, _| trainer.tracks(keys));
         let mut app = App {
             layout,
             words,
@@ -106,6 +113,8 @@ impl App {
             rng: StdRng::from_os_rng(),
             trainer,
             focus_trigrams: Vec::new(),
+            stage: Stage::Focus,
+            review_target: None,
         };
         app.regenerate();
         app
@@ -137,15 +146,43 @@ impl App {
 
     fn refresh_initial_patterns(&mut self) {
         self.trainer.refresh_initial(&mut self.profile.initial_trigrams, &self.profile.trigrams, self.targets);
+        let now = unix_time();
+        for keys in &self.profile.initial_trigrams {
+            if !self.profile.reviews.contains_key(keys) {
+                self.profile.reviews.insert(keys.clone(), Review::new(now));
+            }
+        }
+    }
+
+    fn at_limit(&self) -> bool {
+        self.targets.wpm >= MAX_TARGET_WPM && self.profile.pattern_coverage >= MAX_COVERAGE
     }
 
     fn make_line(&mut self) -> Target {
         let focus = self.focus();
         self.focus_trigrams.clear();
+        self.review_target = None;
         if self.profile.pattern_training {
             self.refresh_initial_patterns();
-            self.focus_trigrams = self.trainer.training_focus(&self.profile.initial_trigrams, &self.profile.trigrams, self.targets);
-            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, self.line_width);
+            let (completed, total) = self.initial_pattern_progress();
+            self.stage = if completed < total {
+                self.profile.test_lines = None;
+                Stage::Focus
+            } else if !self.at_limit() && self.profile.mixed_remaining == 0
+                && (self.profile.test_lines.is_some() || self.pattern_mastery() >= MASTERY_GOAL)
+            {
+                self.profile.test_lines.get_or_insert_with(Vec::new);
+                Stage::Test
+            } else {
+                Stage::Mixed
+            };
+            if self.stage != Stage::Test {
+                self.focus_trigrams = self.trainer.training_focus(&self.profile.initial_trigrams, &self.profile.trigrams, self.targets);
+                if self.stage == Stage::Mixed {
+                    self.review_target = self.trainer.mix_review(&mut self.focus_trigrams, &self.profile.reviews, unix_time());
+                }
+            }
+            let items = self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, self.stage, self.line_width);
             if !items.is_empty() {
                 return Target::from_items(&items);
             }
@@ -172,7 +209,7 @@ impl App {
     }
 
     /// 최초 전체 키 통과 후에는 키를 다시 잠그지 않습니다.
-    /// 패턴 단계에서는 빈도 가중 숙련도와 최근 혼합 연습 줄 성적도 확인합니다.
+    /// 승급에는 별도 평가에서 완료한 줄만 사용합니다.
     fn raise_if_all_passed(&mut self) -> Option<String> {
         if !self.profile.pattern_training {
             if !self.all_passed() {
@@ -181,14 +218,14 @@ impl App {
             self.profile.enter_pattern_training(self.targets.wpm);
             return Some("All keys passed! Trigram training started".into());
         }
-        self.refresh_initial_patterns();
-        let (completed, total) = self.initial_pattern_progress();
-        if completed < total
-            || (self.targets.wpm >= MAX_TARGET_WPM && self.profile.pattern_coverage >= MAX_COVERAGE)
-            || self.pattern_mastery() < MASTERY_GOAL
-            || !self.profile.pattern_lines_pass(self.targets)
-        {
+        if self.profile.test_lines.as_ref()?.len() < LINE_WINDOW || self.at_limit() {
             return None;
+        }
+        let (completed, total) = self.initial_pattern_progress();
+        if completed < total || self.pattern_mastery() < MASTERY_GOAL || !self.profile.test_passed(self.targets) {
+            self.profile.test_lines = None;
+            self.profile.mixed_remaining = LINE_WINDOW;
+            return Some(format!("Test failed · practice {LINE_WINDOW} mixed lines"));
         }
         let wpm = (self.targets.wpm + WPM_STEP).min(MAX_TARGET_WPM);
         self.profile.enter_pattern_training(wpm);
@@ -267,6 +304,9 @@ impl App {
             // Phase 1에서도 Phase 2의 최대 범위에 속하는 트라이그램을 미리 기록합니다.
             if let Some((keys, trigram)) = self.lesson.trigram_sample().filter(|(keys, _)| self.trainer.tracks(keys)) {
                 self.profile.record_trigram(keys.clone(), trigram);
+                if let Some(review) = self.profile.reviews.get_mut(&keys) {
+                    review.observe(trigram, self.targets, unix_time());
+                }
                 if self.profile.pattern_training
                     && !self.profile.initial_trigrams.contains(&keys)
                     && self.profile.trigrams.get(&keys).is_some_and(|s| s.mastered(self.targets))
@@ -286,12 +326,13 @@ impl App {
         let acc = self.lesson.accuracy().unwrap_or(0.0);
         self.last_line = Some((wpm, acc));
         if self.profile.pattern_training {
-            self.profile.record_pattern_line(wpm, acc);
+            match self.stage {
+                Stage::Test => self.profile.test_lines.get_or_insert_with(Vec::new).push([wpm, acc]),
+                Stage::Mixed => self.profile.mixed_remaining = self.profile.mixed_remaining.saturating_sub(1),
+                Stage::Focus => {}
+            }
         }
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let time = unix_time();
         self.profile.push_history(LineRecord {
             time,
             wpm,
@@ -381,6 +422,58 @@ mod tests {
             }
         }
         panic!("다음 키가 열리지 않음");
+    }
+
+    #[test]
+    fn test_only_counts_completed_test_lines_and_retries_after_five_mixed_lines() {
+        let (mut app, dir) = app_for(WordList::english(), "mixed-retry");
+        app.profile.enter_pattern_training(app.targets.wpm);
+        for k in app.pattern_keys().map(str::to_owned).collect::<Vec<_>>() {
+            for _ in 0..30 {
+                app.profile.record_trigram(k.clone(), crate::trigram::TrigramSample { ms: Some(160), clean: true });
+            }
+        }
+        app.regenerate();
+        let mut old = serde_json::to_value(&app.profile).unwrap();
+        for k in ["reviews", "test_lines", "mixed_remaining"] { old.as_object_mut().unwrap().remove(k); }
+        old["pattern_lines"] = serde_json::json!(vec![[100.0, 1.0]; LINE_WINDOW]);
+        app.profile = serde_json::from_value(old).unwrap();
+        app.regenerate();
+        assert_eq!(app.profile.test_lines, Some(vec![]));
+        assert!(!app.profile.reviews.is_empty());
+        let mut now = Instant::now();
+        let mut type_line = |app: &mut App, interval| {
+            for c in app.target.keys.clone() {
+                now += Duration::from_millis(interval);
+                app.type_char(c, now);
+            }
+        };
+        for n in 0..LINE_WINDOW {
+            assert_eq!(app.stage, Stage::Test);
+            assert!(app.focus_trigrams.is_empty());
+            assert_eq!(app.profile.test_lines.as_ref().unwrap().len(), n);
+            type_line(&mut app, 600);
+            if n == 1 {
+                let profile = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
+                app = App::new(app.layout, WordList::english(), profile, app.targets, app.save_path, None);
+            }
+        }
+        assert_eq!(app.targets.wpm, 25.0);
+        for left in (1..=LINE_WINDOW).rev() {
+            app.regenerate();
+            assert_eq!(app.stage, Stage::Mixed);
+            assert_eq!(app.profile.mixed_remaining, left);
+            assert!(app.profile.test_lines.is_none());
+            type_line(&mut app, 100);
+        }
+        assert_eq!(app.profile.test_lines, Some(vec![]));
+        for _ in 0..LINE_WINDOW {
+            assert_eq!(app.stage, Stage::Test);
+            type_line(&mut app, 100);
+        }
+        assert_eq!(app.targets.wpm, 30.0);
+        assert_eq!(app.profile.pattern_coverage, 35);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -487,13 +580,13 @@ mod tests {
             }
         }
         assert!(app.raise_if_all_passed().is_none());
-        for _ in 0..crate::trigram::LINE_WINDOW {
-            app.profile.record_pattern_line(60.0, 1.0);
-        }
+        app.regenerate();
+        assert_eq!(app.stage, Stage::Test);
+        app.profile.test_lines = Some(vec![[60.0, 1.0]; LINE_WINDOW]);
         assert!(app.raise_if_all_passed().unwrap().contains("Target raised to 30 WPM"));
         assert_eq!(app.targets.wpm, 30.0);
         assert_eq!(app.profile.unlocked, app.profile.order.len());
-        assert!(app.profile.pattern_lines.is_empty());
+        assert!(app.profile.test_lines.is_none());
         app.save();
         let loaded = crate::storage::load_profile(&app.save_path).unwrap().unwrap();
         assert!(loaded.pattern_training);
@@ -523,9 +616,7 @@ mod tests {
                 });
             }
         }
-        for _ in 0..crate::trigram::LINE_WINDOW {
-            app.profile.record_pattern_line(60.0, 1.0);
-        }
+
         assert!(app.pattern_mastery() >= MASTERY_GOAL);
         assert!(app.raise_if_all_passed().is_none());
         app.regenerate();
@@ -535,6 +626,10 @@ mod tests {
                 ms: Some(200), clean: true,
             });
         }
+        assert!(app.raise_if_all_passed().is_none());
+        app.regenerate();
+        assert_eq!(app.profile.test_lines, Some(vec![]));
+        app.profile.test_lines = Some(vec![[60.0, 1.0]; LINE_WINDOW]);
         assert!(app.raise_if_all_passed().is_some());
         assert_eq!(app.profile.pattern_coverage, 35);
         assert!(patterns.iter().all(|k| app.profile.initial_trigrams.contains(k)));

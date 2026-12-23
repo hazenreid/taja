@@ -1,7 +1,7 @@
 //! 키별 속도/정확도 기록과 언락 판정.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use crate::trigram::{LINE_WINDOW, START_COVERAGE, TrigramSample, TrigramStats};
+use crate::trigram::{Review, LINE_WINDOW, START_COVERAGE, TrigramSample, TrigramStats};
 
 use serde::{Deserialize, Serialize};
 
@@ -205,7 +205,12 @@ pub struct Profile {
     #[serde(default = "default_pattern_coverage")]
     pub pattern_coverage: u8,
     #[serde(default)]
-    pub pattern_lines: VecDeque<[f64; 2]>,
+    pub reviews: HashMap<String, Review>,
+    /// 이전 pattern_lines에는 집중 연습도 포함되므로 평가에 사용하지 않습니다.
+    #[serde(default)]
+    pub test_lines: Option<Vec<[f64; 2]>>,
+    #[serde(default)]
+    pub mixed_remaining: usize,
     /// 시작 키 개수 (`order`의 앞부분). 이전 진도 파일과 호환됩니다.
     /// 예전 진도 파일에는 없어서 0이면 불러올 때 다시 계산합니다.
     #[serde(default)]
@@ -243,7 +248,9 @@ impl Profile {
             trigrams: HashMap::new(),
             initial_trigrams: BTreeSet::new(),
             pattern_coverage: START_COVERAGE,
-            pattern_lines: VecDeque::new(),
+            reviews: HashMap::new(),
+            test_lines: None,
+            mixed_remaining: 0,
             start_len: plan.start_len,
             target_wpm: None,
             wpm_raise: 0.0,
@@ -342,25 +349,19 @@ impl Profile {
         self.pattern_training = true;
         self.target_wpm = Some(wpm);
         self.unlocked = self.order.len();
-        self.pattern_lines.clear();
+        self.test_lines = None;
+        self.mixed_remaining = 0;
     }
 
     pub fn record_trigram(&mut self, keys: String, sample: TrigramSample) {
         self.trigrams.entry(keys).or_default().record(sample);
     }
 
-    pub fn record_pattern_line(&mut self, wpm: f64, accuracy: f64) {
-        self.pattern_lines.push_back([wpm, accuracy]);
-        while self.pattern_lines.len() > LINE_WINDOW {
-            self.pattern_lines.pop_front();
-        }
-    }
-
-    pub fn pattern_lines_pass(&self, t: Targets) -> bool {
-        let n = self.pattern_lines.len();
-        n >= LINE_WINDOW
-            && self.pattern_lines.iter().map(|s| s[0]).sum::<f64>() / n as f64 >= t.wpm
-            && self.pattern_lines.iter().map(|s| s[1]).sum::<f64>() / n as f64 >= t.accuracy
+    pub fn test_passed(&self, t: Targets) -> bool {
+        let Some(lines) = &self.test_lines else { return false };
+        lines.len() == LINE_WINDOW
+            && lines.iter().map(|s| s[0]).sum::<f64>() / LINE_WINDOW as f64 >= t.wpm
+            && lines.iter().map(|s| s[1]).sum::<f64>() / LINE_WINDOW as f64 >= t.accuracy
     }
 
     /// 예전 진도 파일은 시작 목표에 더한 양(`wpm_raise`)만 저장했습니다.
