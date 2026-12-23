@@ -372,6 +372,10 @@ mod tests {
         assert_eq!(layout.location(' '), Some((Layer::Base, 1, 8)));
         assert_eq!(layout.location('%'), Some((Layer::Adjust, 0, 3)));
         assert_eq!(layout.location('0'), Some((Layer::Lower, 2, 9)));
+        assert_eq!(layout.location('1'), Some((Layer::Lower, 2, 6)));
+        assert_eq!(layout.location('3'), Some((Layer::Lower, 2, 8)));
+        assert_eq!(layout.location('7'), Some((Layer::Lower, 0, 6)));
+        assert_eq!(layout.location('9'), Some((Layer::Lower, 0, 8)));
         assert_eq!(layout.location('^'), Some((Layer::Raise, 0, 9)));
         assert_eq!(layout.location('~'), Some((Layer::Lower, 0, 9)));
         assert_eq!(layout.location('\\'), Some((Layer::Raise, 2, 7)));
