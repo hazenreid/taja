@@ -235,7 +235,7 @@ fn draw_keyboard(f: &mut Frame, app: &App, area: Rect) {
     // 칠 키는 틀렸거나 머뭇거렸을 때만 강조합니다 (색을 보고 찾는 대신 먼저 떠올려 보도록).
     let next = app.hint();
     let focus = app.focus();
-    let ws = app.profile.word_starts();
+    let ws = if app.profile.pattern_training { WordStarts::NONE } else { app.profile.word_starts() };
 
     let (lines, title) = keyboard_rows(&app.layout, app.lang(), next, |ch| {
         key_style(app, ch, focus, ws)
@@ -302,6 +302,9 @@ fn key_style(app: &App, ch: char, focus: Option<char>, ws: WordStarts) -> Style 
     if !app.profile.is_unlocked(ch) {
         return Style::new().fg(Color::DarkGray);
     }
+    if app.profile.pattern_training {
+        return Style::new().fg(Color::White);
+    }
     if Some(ch) == focus {
         return Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
     }
@@ -310,9 +313,9 @@ fn key_style(app: &App, ch: char, focus: Option<char>, ws: WordStarts) -> Style 
 }
 
 fn draw_progress(f: &mut Frame, app: &App, area: Rect) {
-    // Three-phase practice has no individual-key bars. Phase 1 still uses the
-    // measured key stats internally, shown by keyboard colors and focus.
-    if app.uses_three_phase() {
+    // Individual-key gates and bars are only part of phase 1.
+    // Korean phase 1 also uses the compact progress summary.
+    if app.profile.pattern_training || app.uses_three_phase() {
         let line = if app.profile.pattern_training {
             format!("Core trigrams: {:.1}% / {:.0}% · {} measured",
                 app.pattern_mastery() * 100.0, app.pattern_goal() * 100.0,
@@ -483,6 +486,22 @@ mod tests {
         assert!(app.profile.unlocked_keys().iter().all(|&k| has_entry(&lines, k)));
         assert!(!lines.iter().any(|l| l.contains("passed")));
         assert!(!lines.iter().any(|l| l.contains("Next unlock")));
+    }
+
+    #[test]
+    fn english_pattern_stage_shows_no_individual_key_goals() {
+        let mut app = app_with(26, 20);
+        app.profile.enter_pattern_training(30.0);
+        app.regenerate();
+        let lines = screen(&app, 100, 40);
+        assert!(lines.iter().any(|line| line.contains("Core trigrams:")));
+        assert!(!lines.iter().any(|line| line.contains("Per-key progress")));
+        assert!(app.profile.unlocked_keys().iter().all(|&k| !has_entry(&lines, k)));
+        assert_eq!(app.focus(), None);
+        let ws = app.profile.word_starts();
+        for &k in app.profile.unlocked_keys() {
+            assert_eq!(key_style(&app, k, Some(k), ws).fg, Some(Color::White));
+        }
     }
 
     #[test]

@@ -115,7 +115,7 @@ impl App {
     }
 
     pub fn focus(&self) -> Option<char> {
-        self.profile.focus(self.targets)
+        if self.profile.pattern_training { None } else { self.profile.focus(self.targets) }
     }
 
     pub fn uses_three_phase(&self) -> bool {
@@ -146,19 +146,18 @@ impl App {
                     &self.focus_trigrams, None, self.line_width, share)
             } else {
                 self.focus_trigrams = self.trainer.focus(&self.profile.trigrams, self.targets);
-                self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, focus, self.line_width)
+                self.trainer.build_line(&mut self.rng, &self.words, &self.focus_trigrams, None, self.line_width)
             };
             if !items.is_empty() {
                 return Target::from_items_for(self.words.lang, &items);
             }
         }
         let keys = self.profile.unlocked_keys().to_vec();
-        let weak: Vec<([char; 2], f64)> = self
-            .profile
-            .weak_pairs
-            .iter()
-            .map(|w| (w.pair, w.score))
-            .collect();
+        let weak: Vec<([char; 2], f64)> = if self.profile.pattern_training {
+            Vec::new()
+        } else {
+            self.profile.weak_pairs.iter().map(|w| (w.pair, w.score)).collect()
+        };
         Target::from_items_for(self.words.lang, &build_line(
             &mut self.rng,
             &self.words,
@@ -193,11 +192,9 @@ impl App {
                 }
                 return None;
             }
-            // Only core-pattern mastery and recent real-word lines must pass;
-            // individual-key gates are for phase 1, not phases 2/3.
-        } else if !self.all_passed() {
-            return None;
         }
+        // For every language, individual-key gates are only for phase 1.
+        // Once all keys are unlocked, only trigram mastery and recent lines count.
         if self.targets.wpm >= MAX_TARGET_WPM
             || self.pattern_mastery() < self.pattern_goal()
             || !self.profile.pattern_lines_pass(self.targets)
@@ -300,10 +297,11 @@ impl App {
             unlocked: self.profile.unlocked,
         });
 
-        self.message = self
-            .profile
-            .try_unlock(self.targets)
-            .map(|k| format!("New key unlocked: {}", self.describe_key(k)));
+        self.message = if self.profile.pattern_training {
+            None
+        } else {
+            self.profile.try_unlock(self.targets).map(|k| format!("New key unlocked: {}", self.describe_key(k)))
+        };
         if let Some(m) = self.raise_if_all_passed() {
             self.message = Some(m);
         }
@@ -476,6 +474,14 @@ mod tests {
         assert_eq!(app.targets.wpm, 25.0);
         assert!(app.profile.pattern_training);
         assert_eq!(app.profile.unlocked, app.profile.order.len());
+        // Even if an individual key falls below the target after phase 1,
+        // it must not become a focus key or block the next speed goal.
+        let key = app.profile.order[0];
+        for _ in 0..30 {
+            app.profile.record(key, crate::progress::Sample { ms: Some(500), clean: false, word_start: false });
+        }
+        assert!(!app.all_passed());
+        assert_eq!(app.focus(), None);
         assert!(app.raise_if_all_passed().is_none());
         let patterns: Vec<String> = app.trainer.pattern_keys().map(str::to_owned).collect();
         for keys in patterns {
