@@ -184,10 +184,17 @@ fn run_app(args: Args) -> Result<(), String> {
             }
             (p, None)
         }
-        (false, Ok(Some(_))) => (
-            Profile::new(&layout, &new_plan()?.0),
-            Some("Layout changed, starting progress over".to_string()),
-        ),
+        (false, Ok(Some(previous))) => {
+            let profile = Profile::new(&layout, &new_plan()?.0);
+            let message = if previous.layout_rows != layout.rows_as_strings() {
+                let backup = storage::backup_profile(&save_path)
+                    .map_err(|e| format!("cannot back up progress ({}): {e}", save_path.display()))?;
+                format!("Layout changed, previous progress saved to {}", backup.display())
+            } else {
+                "Invalid progress, starting over".to_string()
+            };
+            (profile, Some(message))
+        }
         (false, Err(e)) => {
             return Err(format!(
                 "cannot read progress file ({}): {e}",
