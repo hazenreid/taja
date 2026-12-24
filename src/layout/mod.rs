@@ -387,18 +387,19 @@ mod tests {
         assert_eq!(layout.location('5'), Some((Layer::Lower, 1, 7)));
         assert_eq!(layout.location('.'), Some((Layer::Raise, 1, 7)));
         assert_eq!(layout.location(' '), Some((Layer::Base, 1, 8)));
-        assert_eq!(layout.location('%'), Some((Layer::Base, 1, 4)));
+        assert_eq!(layout.location('%'), Some((Layer::Raise, 1, 4)));
         assert_eq!(layout.location('0'), Some((Layer::Lower, 2, 9)));
         assert_eq!(layout.location('1'), Some((Layer::Lower, 2, 6)));
         assert_eq!(layout.location('3'), Some((Layer::Lower, 2, 8)));
         assert_eq!(layout.location('7'), Some((Layer::Lower, 0, 6)));
         assert_eq!(layout.location('9'), Some((Layer::Lower, 0, 8)));
-        assert_eq!(layout.location('^'), Some((Layer::Base, 2, 4)));
+        assert_eq!(layout.location('^'), Some((Layer::Base, 0, 4)));
+        assert_eq!(layout.location('`'), Some((Layer::Base, 1, 4)));
         assert_eq!(layout.location('~'), Some((Layer::Raise, 0, 5)));
         assert_eq!(layout.location('\\'), Some((Layer::Raise, 0, 9)));
         assert_eq!(layout.location('/'), Some((Layer::Raise, 0, 8)));
         assert_eq!(layout.hint_layer(Some('@')), Layer::Raise);
-        assert_eq!(layout.layer_key_at(Layer::Base, 0, 4), None);
+        assert_eq!(layout.layer_key_at(Layer::Base, 2, 4), None);
         assert_eq!(named_key_label(layout.layer_key_at(Layer::Lower, 0, 0).unwrap()), Some("Hom"));
         assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 0, 0).unwrap()), Some("Mut"));
         for (ch, r, c) in [('/',0,5), ('-',0,9), ('*',1,5), ('+',1,9), ('.',2,5)] {

@@ -608,7 +608,7 @@ mod tests {
         let keys = lines[top + 1..=top + 3].join("");
         assert_eq!(keys.chars().filter(|&c| c == '·').count(), 1, "{keys}");
         assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 26, "{keys}");
-        assert!(keys.contains('^') && keys.contains('%') && !keys.contains('한'));
+        assert!(keys.contains('^') && keys.contains('`') && !keys.contains('한'));
     }
 
     #[test]
@@ -633,12 +633,12 @@ mod tests {
         let (lower, title) = render(Some('5'));
         assert!(title.contains("LOWER → 5"));
         assert_eq!(highlighted(lower, Color::Cyan), vec!['5']);
-        for symbol in ['+', '$', '`', '@', '.', '/', '*', '-'] {
+        for symbol in ['+', '$', '%', '@', '.', '/', '*', '-'] {
             let (raise, title) = render(Some(symbol));
             assert!(title.contains(&format!("RAISE → {symbol}")));
             assert_eq!(highlighted(raise, Color::Cyan), vec![symbol]);
         }
-        for symbol in ['%', '^', 'j', 'z'] {
+        for symbol in ['`', '^', 'j', 'z'] {
             let (base, title) = render(Some(symbol));
             assert!(title.contains("BASE"));
             assert_eq!(highlighted(base, Color::Cyan), vec![symbol]);

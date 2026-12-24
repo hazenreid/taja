@@ -1,11 +1,11 @@
 BASE
-b u o f · z m l p x
-r i e n % j a t ␣ d
-w k y s ^ q h v c g
+b u o f ^ z m l p x
+r i e n ` j a t ␣ d
+w k y s · q h v c g
 RAISE
-< { } > ` ~ | & / \
-- ( ) ; + ? : . _ ,
-! # ' " @ $ = [ ] *
+# < > - + ~ | & / \
+' ( ) " % ? : . _ ,
+! { } ; @ $ = [ ] *
 LOWER
 HOME PGDN PGUP END · / 7 8 9 -
 LEFT DOWN UP RIGHT · * 4 5 6 +
