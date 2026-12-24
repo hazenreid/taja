@@ -881,7 +881,7 @@ mod tests {
         assert!(title(&app).contains("BASE"));
         app.type_char('a', now).unwrap();
         app.tick(now + HINT_DELAY);
-        assert!(title(&app).contains("RAISE → q"));
+        assert!(title(&app).contains("BASE"));
         app.type_char('q', now + HINT_DELAY).unwrap();
         assert!(title(&app).contains("BASE"));
         app.tick(now + HINT_DELAY * 2);
@@ -891,7 +891,7 @@ mod tests {
         assert!(title(&app).contains("RAISE → ."));
         app.type_char('.', now + HINT_DELAY * 3).unwrap();
         app.tick(now + HINT_DELAY * 4);
-        assert!(title(&app).contains("ADJUST → %"));
+        assert!(title(&app).contains("BASE"));
     }
 
     #[test]

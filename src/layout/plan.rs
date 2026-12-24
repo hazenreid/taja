@@ -311,10 +311,10 @@ mod tests {
     fn layer_taps_cost_extra_and_interrupt_rolls() {
         let l = Layout::load("mine", None).unwrap();
         assert!(is_roll(&l, ['u', 'o', 'f']));
-        assert!(!is_roll(&l, ['u', 'o', 'q']));
-        assert_eq!(key_cost(&l, 'q').unwrap(), key_cost(&l, 'f').unwrap() + LAYER_COST);
+        assert!(!is_roll(&l, ['u', 'o', '>']));
+        assert_eq!(key_cost(&l, '>').unwrap(), key_cost(&l, 'f').unwrap() + LAYER_COST);
         assert_eq!(key_cost(&l, 'Q').unwrap(), key_cost(&l, 'q').unwrap() + SHIFT_COST);
-        assert_eq!(key_cost(&l, '%').unwrap(), key_cost(&l, 'f').unwrap() + 2.0 * LAYER_COST);
+        assert_eq!(key_cost(&l, '%').unwrap(), cost(1, 4));
     }
 
     #[test]

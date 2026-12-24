@@ -606,9 +606,9 @@ mod tests {
         let lines = screen(&app, 80, 24);
         let top = lines.iter().position(|l| l.contains("Keyboard")).unwrap();
         let keys = lines[top + 1..=top + 3].join("");
-        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 6, "{keys}");
-        assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 23, "{keys}");
-        assert!(!keys.contains('^') && !keys.contains('@') && !keys.contains('한'));
+        assert_eq!(keys.chars().filter(|&c| c == '·').count(), 1, "{keys}");
+        assert_eq!(keys.chars().filter(|&c| crate::hangul::is_hangul_input(c)).count(), 26, "{keys}");
+        assert!(keys.contains('^') && keys.contains('%') && !keys.contains('한'));
     }
 
     #[test]
@@ -625,22 +625,24 @@ mod tests {
         assert!(title.contains("BASE"));
         assert!(highlighted(base, Color::Cyan).is_empty());
         let (raise, title) = render(Some('q'));
-        assert!(title.contains("RAISE → q"));
+        assert!(title.contains("BASE"));
         assert_eq!(highlighted(raise, Color::Cyan), vec!['q']);
         let (raise, title) = render(Some('Q'));
-        assert!(title.contains("RAISE → Shift + q"));
+        assert!(title.contains("Keyboard · Shift + q"));
         assert_eq!(highlighted(raise, Color::Magenta), vec!['q']);
         let (lower, title) = render(Some('5'));
         assert!(title.contains("LOWER → 5"));
         assert_eq!(highlighted(lower, Color::Cyan), vec!['5']);
-        for symbol in ['+', '$', '%', '`', '@'] {
-            let (adjust, title) = render(Some(symbol));
-            assert!(title.contains(&format!("ADJUST → {symbol}")));
-            assert!(adjust.iter().any(|row| row.spans.iter().any(|span| span.content.contains("F12"))));
-            assert_eq!(highlighted(adjust, Color::Cyan), vec![symbol]);
+        for symbol in ['+', '$', '`', '@', '.', '/', '*', '-'] {
+            let (raise, title) = render(Some(symbol));
+            assert!(title.contains(&format!("RAISE → {symbol}")));
+            assert_eq!(highlighted(raise, Color::Cyan), vec![symbol]);
         }
-        let (raise, _) = render(Some('.'));
-        assert_eq!(highlighted(raise, Color::Cyan), vec!['.']);
+        for symbol in ['%', '^', 'j', 'z'] {
+            let (base, title) = render(Some(symbol));
+            assert!(title.contains("BASE"));
+            assert_eq!(highlighted(base, Color::Cyan), vec![symbol]);
+        }
         let (ko, _) = keyboard_rows(&layout, Lang::Ko, Some('Q'), |_| Style::new());
         assert_eq!(highlighted(ko, Color::Magenta), vec!['ㅂ']);
         assert!(render(None).1.contains("BASE"));

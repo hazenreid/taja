@@ -25,9 +25,9 @@ const MIN_LETTERS: usize = 5;
 
 pub type Grid = [[char; COLS]; ROWS];
 
-// Non-printing ADJUST keys use distinct internal IDs; serialize the original
+// Non-printing layer keys use distinct internal IDs; serialize the original
 // names and render short labels without treating these keys as letters.
-const NAMED_KEYS: [(char, &str, &str); 20] = [
+const NAMED_KEYS: [(char, &str, &str); 28] = [
     ('\u{e000}', "HOME", "Hom"),
     ('\u{e001}', "PGDN", "PgD"),
     ('\u{e002}', "PGUP", "PgU"),
@@ -48,6 +48,14 @@ const NAMED_KEYS: [(char, &str, &str); 20] = [
     ('\u{e011}', "F10", "F10"),
     ('\u{e012}', "F11", "F11"),
     ('\u{e013}', "F12", "F12"),
+    ('\u{e014}', "MUTE", "Mut"),
+    ('\u{e015}', "BRID", "Br-"),
+    ('\u{e016}', "BRIU", "Br+"),
+    ('\u{e017}', "MPLY", "Ply"),
+    ('\u{e018}', "MRWD", "Rew"),
+    ('\u{e019}', "VOLD", "V-"),
+    ('\u{e01a}', "VOLU", "V+"),
+    ('\u{e01b}', "MFFD", "Fwd"),
 ];
 
 pub fn named_key_label(ch: char) -> Option<&'static str> {
@@ -199,7 +207,7 @@ impl Layout {
         }
         let layer_count = lines.len() / 4;
         let mut grids = [[[BLANK; COLS]; ROWS]; LAYERS.len()];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashMap::new();
         for (i, layer) in LAYERS.into_iter().take(layer_count).enumerate() {
             if lines[i * 4] != layer.name() {
                 return Err(ParseError::InvalidLayer(format!("expected {}", layer.name())));
@@ -228,7 +236,11 @@ impl Layout {
                             .map(|(id, _, _)| *id)
                             .ok_or_else(|| ParseError::InvalidLayer(format!("{} row {}: unknown key {token}", layer.name(), r + 1)))?,
                     };
-                    if ch != BLANK && !seen.insert(ch) {
+                    // The numeric pad repeats five RAISE symbols. Lookup prefers RAISE.
+                    if ch != BLANK
+                        && let Some(previous) = seen.insert(ch, layer)
+                        && !(previous == Layer::Raise && layer == Layer::Lower && "+-*/.".contains(ch))
+                    {
                         return Err(ParseError::InvalidLayer(format!("duplicate key {ch} across layers")));
                     }
                     grids[i][r][c] = ch;
@@ -368,29 +380,33 @@ mod tests {
         assert_eq!(layout.location('k'), Some((Layer::Base, 2, 1)));
         assert_eq!(layout.location('v'), Some((Layer::Base, 2, 7)));
         assert_eq!(layout.location('g'), Some((Layer::Base, 2, 9)));
-        assert_eq!(layout.location('q'), Some((Layer::Raise, 0, 3)));
-        assert_eq!(layout.location('j'), Some((Layer::Raise, 1, 3)));
-        assert_eq!(layout.location('z'), Some((Layer::Raise, 1, 0)));
+        assert_eq!(layout.location('q'), Some((Layer::Base, 2, 5)));
+        assert_eq!(layout.location('j'), Some((Layer::Base, 1, 5)));
+        assert_eq!(layout.location('z'), Some((Layer::Base, 0, 5)));
         assert_eq!(layout.location('Q'), layout.location('q'));
         assert_eq!(layout.location('5'), Some((Layer::Lower, 1, 7)));
         assert_eq!(layout.location('.'), Some((Layer::Raise, 1, 7)));
         assert_eq!(layout.location(' '), Some((Layer::Base, 1, 8)));
-        assert_eq!(layout.location('%'), Some((Layer::Adjust, 0, 3)));
+        assert_eq!(layout.location('%'), Some((Layer::Base, 1, 4)));
         assert_eq!(layout.location('0'), Some((Layer::Lower, 2, 9)));
         assert_eq!(layout.location('1'), Some((Layer::Lower, 2, 6)));
         assert_eq!(layout.location('3'), Some((Layer::Lower, 2, 8)));
         assert_eq!(layout.location('7'), Some((Layer::Lower, 0, 6)));
         assert_eq!(layout.location('9'), Some((Layer::Lower, 0, 8)));
-        assert_eq!(layout.location('^'), Some((Layer::Raise, 0, 9)));
-        assert_eq!(layout.location('~'), Some((Layer::Lower, 0, 9)));
-        assert_eq!(layout.location('\\'), Some((Layer::Raise, 2, 7)));
-        assert_eq!(layout.location('/'), Some((Layer::Raise, 2, 8)));
-        assert_eq!(layout.hint_layer(Some('@')), Layer::Adjust);
+        assert_eq!(layout.location('^'), Some((Layer::Base, 2, 4)));
+        assert_eq!(layout.location('~'), Some((Layer::Raise, 0, 5)));
+        assert_eq!(layout.location('\\'), Some((Layer::Raise, 0, 9)));
+        assert_eq!(layout.location('/'), Some((Layer::Raise, 0, 8)));
+        assert_eq!(layout.hint_layer(Some('@')), Layer::Raise);
         assert_eq!(layout.layer_key_at(Layer::Base, 0, 4), None);
-        assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 1, 0).unwrap()), Some("Hom"));
-        assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 2, 3).unwrap()), Some("Med"));
+        assert_eq!(named_key_label(layout.layer_key_at(Layer::Lower, 0, 0).unwrap()), Some("Hom"));
+        assert_eq!(named_key_label(layout.layer_key_at(Layer::Adjust, 0, 0).unwrap()), Some("Mut"));
+        for (ch, r, c) in [('/',0,5), ('-',0,9), ('*',1,5), ('+',1,9), ('.',2,5)] {
+            assert_eq!(layout.layer_key_at(Layer::Lower, r, c), Some(ch));
+            assert_eq!(layout.hint_layer(Some(ch)), Layer::Raise);
+        }
         assert_eq!(layout.hint_layer(None), Layer::Base);
-        assert_eq!(layout.hint_layer(Some('q')), Layer::Raise);
+        assert_eq!(layout.hint_layer(Some('q')), Layer::Base);
         assert_eq!(layout.hint_layer(Some('5')), Layer::Lower);
         assert_eq!(layout, Layout::parse("mine", &layout.rows_as_strings().join("\n")).unwrap());
     }
@@ -408,10 +424,12 @@ mod tests {
     #[test]
     fn rejects_bad_layer_file() {
         let text = include_str!("../../layouts/mine.txt");
-        assert!(Layout::parse("bad", &text.replace("q ·", "b ·")).is_err());
+        assert!(Layout::parse("bad", &text.replace("q h", "b h")).is_err());
         assert!(Layout::parse("bad", &text.replace("LOWER", "ADJUST")).is_err());
         assert!(Layout::parse("bad", &text.replace("7 8 9", "7 8")).is_err());
         assert!(Layout::parse("bad", &text.replace("HOME", "UNKNOWN")).is_err());
+        assert!(Layout::parse("bad", &text.replace("7 8 9", "7 8 /")).is_err());
+        assert!(Layout::parse("bad", &text.replace("7 8 9", "7 8 @")).is_err());
         assert!(Layout::parse("bad", &text.replace("HOME", "END")).is_err());
     }
 
